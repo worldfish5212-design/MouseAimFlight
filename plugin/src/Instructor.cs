@@ -1,0 +1,813 @@
+// Instructor.cs - the "virtual instructor": turns a desired direction of flight into stick commands.
+//
+// The core is process 303A of the Gaijin patent family "System and method for simulated aircraft control
+// through desired direction of flight" (US8770979B2, US9011152B2, US9858830B2, EP2642467A1):
+//   401/402  start from the current angular speed and orientation of the aircraft
+//   403-410  integrate angular speed (plus angular acceleration) over a few steps -> predicted orientation
+//   404      transform the desired direction into the predicted body frame ("LocalDirection")
+//   405      aileron  from the lateral component  (roll the target onto the aircraft's plane of symmetry)
+//   406      elevator from the vertical component (pull the target into the nose)
+//   407      rudder   from the lateral component
+// The patent leaves gains, thresholds, protections and blending open. This file fills them in:
+//   - wings levelling close to the target, bank-to-turn further out (lift vector onto the target)
+//   - gravity compensation of the bank angle, and a choice between pushing and rolling for targets below
+//   - feed-forward of the aim's own motion, so a target the player is tracking is led instead of chased
+//   - roll flown as a roll-rate request scaled with dynamic pressure, with a stopping-distance term from the
+//     aircraft's roll authority (fitted from flight records: the game's roll response is close to a pure
+//     integrator with ~0.1 s delay, so a fixed gain rocked the wings at low speed); bank limited near the ground
+//   - the stick sized from the roll rate the aircraft really settles at per unit stick, learned in flight
+//     (RollLearner: authority and damping) - heavily damped aircraft such as the PB-22 fall far short of what
+//     the fly-by-wire nominally promises; slow rollers keep the bank within 90 deg for an aim near the horizon
+//   - bank limited near the ground by the wing span (the lower tip keeps WingtipClearance)
+//   - pitch gain rising with airspeed (the fly-by-wire pitch channel commands g: pitch rate per stick ~ 1/V)
+//   - rudder for the last few degrees only (the fly-by-wire takes it as a yaw-rate demand)
+//   - gentle nose-wheel steering from the current heading error (no rate terms, they made the game's yaw
+//     loop saw back and forth on the ground)
+//   - angle-of-attack limiting (the aircraft's own fly-by-wire limit), blackout protection (a pull cap that
+//     follows the g limit the game's blood-pressure model allows), and a ground-collision guard that raises the
+//     effective aim - except when the aim itself is on the ground nearby (attacks, drones)
+// HeloInstructor (below) flies helicopters the War Thunder way: bearing and nose attitude from the aim, the
+// collective left to the player.
+// The measured angular acceleration (patent step 408) is supported but off by default: it is a second
+// derivative of the physics state and turns every jolt (gun recoil, buffet) into stick jitter.
+//
+// Only UnityEngine.Vector2/Vector3/Quaternion/Mathf are used, so this file also builds against the math
+// stub in ..\..\tests for the offline closed-loop checks.
+//
+// Nuclear Option sign conventions, taken from ControlsFilter.FlyByWire.Filter and AutopilotPlane.AutoAim:
+//   ControlInputs.pitch > 0  pitches the nose DOWN  (local angular velocity x > 0)
+//   ControlInputs.roll  > 0  rolls RIGHT            (local angular velocity z < 0)
+//   ControlInputs.yaw   > 0  yaws the nose RIGHT    (local angular velocity y > 0)
+//
+// Written for the C# 5 compiler that ships with .NET Framework (csc.exe v4.0.30319), so no newer syntax.
+
+using UnityEngine;
+
+namespace MouseAimFlight
+{
+    /// <summary>Tuning values for one instructor step (copied from the BepInEx config every physics step).</summary>
+    public sealed class InstructorParams
+    {
+        public float LeadTime = 0.25f;          // s, prediction horizon (patent: NumberOfSteps x step length)
+        public int PredictionSteps = 4;         // patent: NumberOfSteps
+        public float AngularAccelWeight = 0f;   // share of the measured angular acceleration used in the prediction
+        public float RateFilterTime = 0.06f;    // s, low-pass on the measured angular velocity (physics jitter, recoil)
+        public float AimLeadTime = 0.3f;        // s the aim is extrapolated along its own motion (0 = off)
+        public bool SpeedScheduling = true;     // scale gains with airspeed / dynamic pressure
+        public float PitchGain = 4f;            // stick per radian of error
+        public float YawGain = 3f;
+        public float PitchDamping = 0.05f;      // stick per rad/s of body rate (on top of the prediction)
+        public float YawDamping = 0.2f;
+        // Roll is flown as a roll-RATE request (the game's fly-by-wire roll channel is a rate loop):
+        public float RollGain = 1.8f;           // rad/s of roll rate asked per rad of roll error, at corner-speed dynamic pressure
+        public float RollAuthority = 5f;        // rad/s^2 of roll acceleration at full aileron, at corner-speed dynamic pressure
+        public float RollStopMargin = 0.7f;     // share of RollAuthority assumed available to stop a roll
+        public float RollLagTime = 0.12f;       // s between a stick change and the roll acceleration it causes
+        public float WingtipClearance = 1.5f;   // m kept under the lower wing tip near the ground (0 = no bank limit)
+        public bool SlowRollBankLimit = true;   // slow-rolling aircraft do not roll past 90 deg for an aim near the horizon
+        public float TurnGain = 0.6f;           // 1/s: turn rate asked per rad of error, which sets the bank angle
+        public float AimRateFeedForward = 1f;   // share of the aim's own motion added to that turn rate
+        public float MaxTurnG = 6f;             // g, cap on the acceleration the bank is chosen for
+        public float BankStartAngle = 1f;       // deg off target: below it the rudder and push get full weight...
+        public float BankFullAngle = 7f;        // ...above it they fade to the large-angle settings
+        public float GravityCompensation = 0.25f; // used by the 1.1.0 roll goal only (tests)
+        public float MaxPush = 0.4f;            // largest nose-down (negative g) command
+        public float PushAngle = 25f;           // targets below the nose closer than this are reached by pushing...
+        public float PushRollLimit = 35f;       // ...when at most this much roll puts them under the nose
+        public float RudderLargeAngleFactor = 0.3f; // rudder share left when fully in bank-to-turn
+        public float RudderMaxError = 6f;       // deg: the rudder points the nose for fine aim only; larger errors are the bank's job
+        public float GroundYawGain = 1f;        // on the ground: rad/s of yaw rate asked per rad of heading error
+        public float GroundYawRateMax = 0.3f;   // rad/s, cap on that yaw rate
+        public float GroundSteerGain = 2f;      // stick per rad/s of yaw-rate error when the fly-by-wire is off on the ground
+        public float GroundYawSmoothing = 0.15f; // s, low-pass on the ground steering command
+        // Test hook for the offline tests (not in the config): fly the 1.1.0 roll law and ground steering so the
+        // old and new behaviour can be compared on the same calibrated model.
+        internal bool Legacy110 = false;
+        public float AoALimit = 0f;             // deg, 0 = off (Nuclear Option's fly-by-wire limits AoA itself)
+        public bool GroundAvoidance = true;
+        public float GroundClearance = 5f;      // m of radar altitude the guard keeps free
+        public float GroundPullG = 4f;          // g assumed for the pull-out arc
+        public float GroundReactionTime = 1f;   // s to roll upright and build up pitch rate before the arc starts
+        public float GroundMargin = 1.5f;       // safety factor on the pull-out altitude
+        public float GroundPullUpDeg = 8f;      // climb asked for when below the clearance height
+        public float GroundAimYieldDistance = 3000f; // m: an aim on the ground closer than this is meant (attack, drone): no guard
+    }
+
+    /// <summary>Physics state of the aircraft, all in world space.</summary>
+    public struct AircraftState
+    {
+        public Quaternion Rotation;
+        public Vector3 AngularVelocity; // rad/s
+        public Vector3 Velocity;        // m/s
+        public float RadarAltitude;     // m above ground or sea
+        public bool OnGround;
+        public bool GearDown;
+        public float QRatio;            // dynamic pressure / dynamic pressure at corner speed at sea level (0 = unknown)
+        public float CornerSpeed;       // m/s (0 = unknown)
+        public bool FlyByWire;          // the game's fly-by-wire filter is enabled on this aircraft
+        public bool FbwActive;          // ... and processes the stick this step (some aircraft skip it on the ground)
+        public float RollRatePerStick;  // rad/s the fly-by-wire roll channel asks per unit stick (0 = unknown)
+        public float RollAuthority;     // learned RollAuthority for this aircraft (0 = use the parameter)
+        public float RollRateEff;       // rad/s this aircraft actually settles at per unit stick, learned (0 = unknown)
+        public float RollDamping;       // 1/s, learned aerodynamic roll damping at the current speed (0 = unknown / none)
+        public float HalfSpan;          // m, half the wing span (0 = unknown: no wing-tip bank limit)
+        public float GForce;            // g the pilot feels now
+        public float GLimit;            // g the pilot may pull now (0 = no limit), from the game's blackout model
+    }
+
+    /// <summary>Stick commands in Nuclear Option's convention plus values for the debug overlay.</summary>
+    public struct InstructorOutput
+    {
+        public float Pitch, Roll, Yaw;
+        public float OffAngle;      // deg between the predicted nose and the effective aim
+        public float RollError;     // deg of roll still wanted (+ = right)
+        public float BankWeight;    // 0 = wings levelling, 1 = full bank-to-turn
+        public float AoA;           // deg
+        public float GroundUrgency; // 0..1
+        public float AimRate;       // deg/s the aim itself is moving
+        public float PitchGainScale, RollGainScale;
+        public float RollRateCmd;   // deg/s of roll rate asked (+ = right)
+        public bool PushMode;
+        public bool GroundYield;    // the aim is on the ground nearby: the ground guard stands aside
+        public float PullLimit;     // 0..1 cap on the pull from the blackout protection (1 = none)
+        public Vector3 EffectiveAim;
+    }
+
+    public sealed class Instructor
+    {
+        private const float AimRateSmoothing = 0.08f; // s, low-pass on the measured aim motion
+        private const float AimRateSmoothingSlow = 0.3f; // s, the same for the bank feed-forward (mouse steps are bursty)
+        private const float AimRateFFMax = 10f;          // deg/s of aim motion the bank feed-forward follows at most
+        private const float AimFFMaxG = 1.5f;            // g the bank feed-forward may add at most
+        private const float MaxAimLead = 0.5f;        // rad, cap on the aim extrapolation
+
+        private Vector3 prevOmega;
+        private Vector3 omegaFiltered;
+        private Vector3 alphaSmoothed;
+        private bool hasPrev;
+        private Vector3 prevAim;
+        private Vector3 aimRate;
+        private Vector3 aimRateSlow;
+        private bool hasPrevAim;
+        private float rollSign = 1f;
+        private float blendSign = 1f;
+        private bool pushMode;
+        private float groundYaw;
+        private float pullMax = 1f;
+        private const float GGovernorRate = 4f; // 1/s: how fast the pull cap follows the g excess (relative to the limit)
+
+        public void Reset()
+        {
+            hasPrev = false;
+            alphaSmoothed = Vector3.zero;
+            hasPrevAim = false;
+            aimRate = Vector3.zero;
+            aimRateSlow = Vector3.zero;
+            pushMode = false;
+            groundYaw = 0f;
+            pullMax = 1f;
+        }
+
+        public InstructorOutput Step(AircraftState s, Vector3 desired, InstructorParams p, float dt)
+        {
+            InstructorOutput o = new InstructorOutput();
+
+            // Measured angular velocity, lightly low-passed: physics jitter and recoil kicks otherwise go straight
+            // through the prediction and the damping terms into the stick.
+            if (!hasPrev || p.RateFilterTime <= 0f) omegaFiltered = s.AngularVelocity;
+            else omegaFiltered = Vector3.Lerp(omegaFiltered, s.AngularVelocity, 1f - Mathf.Exp(-dt / p.RateFilterTime));
+            Vector3 omega = omegaFiltered;
+
+            // Angular acceleration (patent input Aircraft.AngularAcceleration), measured between physics steps.
+            Vector3 alpha = Vector3.zero;
+            if (hasPrev && dt > 1e-5f)
+            {
+                Vector3 raw = (omega - prevOmega) / dt;
+                alphaSmoothed = Vector3.Lerp(alphaSmoothed, raw, 0.25f);
+                alpha = Vector3.ClampMagnitude(alphaSmoothed, 10f);
+            }
+            prevOmega = omega;
+            hasPrev = true;
+
+            Vector3 aim = desired.sqrMagnitude > 1e-8f ? desired.normalized : s.Rotation * Vector3.forward;
+            Vector3 rawAim = aim;
+
+            // Feed-forward: how fast the player is moving the aim, and where it will be AimLeadTime from now.
+            if (hasPrevAim && dt > 1e-5f)
+            {
+                Vector3 axis = Vector3.Cross(prevAim, aim); // AngleAxis(angle, axis) * prevAim = aim
+                float sinA = axis.magnitude;
+                Vector3 raw = sinA > 1e-7f ? axis * (Mathf.Atan2(sinA, Vector3.Dot(prevAim, aim)) / (sinA * dt)) : Vector3.zero;
+                aimRate = Vector3.Lerp(aimRate, raw, 1f - Mathf.Exp(-dt / AimRateSmoothing));
+                aimRateSlow = Vector3.Lerp(aimRateSlow, raw, 1f - Mathf.Exp(-dt / AimRateSmoothingSlow));
+            }
+            prevAim = aim;
+            hasPrevAim = true;
+            float aimW = aimRate.magnitude;
+            o.AimRate = aimW * Mathf.Rad2Deg;
+            if (p.AimLeadTime > 0f && aimW > 1e-4f)
+            {
+                float lead = Mathf.Min(aimW * p.AimLeadTime, MaxAimLead);
+                aim = (Quaternion.AngleAxis(lead * Mathf.Rad2Deg, aimRate / aimW) * aim).normalized;
+            }
+
+            float urgency = 0f;
+            bool yield = false;
+            if (p.GroundAvoidance && !s.OnGround && !s.GearDown) aim = AvoidTerrain(aim, rawAim, s, p, out urgency, out yield);
+            o.GroundUrgency = urgency;
+            o.GroundYield = yield;
+            o.EffectiveAim = aim;
+
+            // 401-410: predicted orientation after LeadTime.
+            Quaternion q = s.Rotation;
+            int n = Mathf.Max(1, p.PredictionSteps);
+            float h = Mathf.Max(0f, p.LeadTime) / n;
+            Vector3 w = omega;
+            for (int i = 0; i < n; i++)
+            {
+                w += alpha * (p.AngularAccelWeight * h);
+                float mag = w.magnitude;
+                if (mag * h > 1e-6f) q = Quaternion.AngleAxis(mag * h * Mathf.Rad2Deg, w / mag) * q;
+            }
+            Quaternion inv = Quaternion.Inverse(q);
+            Vector3 d = inv * aim;                // 404: LocalDirection (x right, y up, z forward)
+            Vector3 up = inv * Vector3.up;        // world up in the predicted body frame
+            Vector3 rate = Quaternion.Inverse(s.Rotation) * omega; // x nose-down, y nose-right, z roll-left
+
+            float off = Mathf.Acos(Mathf.Clamp(d.z, -1f, 1f)) * Mathf.Rad2Deg;
+            float offRad = off * Mathf.Deg2Rad;
+            o.OffAngle = off;
+
+            Vector3 vb = Quaternion.Inverse(s.Rotation) * s.Velocity;
+            float aoa = vb.sqrMagnitude > 1f ? Mathf.Atan2(-vb.y, vb.z) * Mathf.Rad2Deg : 0f;
+            o.AoA = aoa;
+
+            // Where the target sits around the nose: unit vector in the body x-y plane (0,1) = straight above.
+            Vector2 side = new Vector2(d.x, d.y);
+            float sideMag = side.magnitude;
+            Vector2 sideN = sideMag > 1e-6f ? side / sideMag : new Vector2(0f, 1f);
+            if (d.z < 0f && sideMag < 0.3f)
+            {
+                // Nearly straight behind the projection is noise: fade toward "pull" (straight up in the body frame).
+                float a = Mathf.Atan2(sideN.x, sideN.y) * (sideMag / 0.3f);
+                sideN = new Vector2(Mathf.Sin(a), Mathf.Cos(a));
+            }
+            Vector2 levelN = new Vector2(up.x, up.y);
+            levelN = levelN.sqrMagnitude > 1e-6f ? levelN.normalized : new Vector2(0f, 1f);
+
+            float bankW = s.OnGround ? 0f : SmoothStep(p.BankStartAngle, p.BankFullAngle, off);
+            o.BankWeight = bankW;
+
+            // Pitch gain scheduling: the fly-by-wire pitch channel commands g, so the pitch rate per unit stick falls
+            // as 1/V above ~0.75 x corner speed. Aircraft without fly-by-wire get moment-command scaling instead.
+            float qr = s.QRatio > 0f ? s.QRatio : 1f;
+            float pitchScale = 1f;
+            if (p.SpeedScheduling && s.QRatio > 0f)
+            {
+                if (s.FlyByWire && s.CornerSpeed > 1f)
+                    pitchScale = Mathf.Clamp(s.Velocity.magnitude / (0.75f * s.CornerSpeed), 1f, 2.5f);
+                else
+                    pitchScale = 1f / Mathf.Sqrt(Mathf.Max(qr, 1f));
+            }
+            o.PitchGainScale = pitchScale;
+
+            // Push or pull? A target moderately below the nose that needs little roll is reached with negative g,
+            // like small corrections in War Thunder; anything else rolls the lift vector onto it and pulls.
+            float pushRoll = Mathf.Atan2(-sideN.x, -sideN.y) * Mathf.Rad2Deg;
+            bool wantPush;
+            if (pushMode) wantPush = sideN.y < 0.1f && off < p.PushAngle + 5f && Mathf.Abs(pushRoll) < p.PushRollLimit + 10f;
+            else wantPush = sideN.y < 0f && off < p.PushAngle && Mathf.Abs(pushRoll) < p.PushRollLimit;
+            pushMode = wantPush && p.MaxPush > 0f && !s.OnGround;
+            o.PushMode = pushMode;
+
+            // 405, aileron: roll so the wanted lift direction points up in the body frame.
+            float phiLevel = Mathf.Atan2(levelN.x, levelN.y);  // roll that levels the wings (rad, + = right)
+            float aimElev = Mathf.Asin(Mathf.Clamp(aim.y, -1f, 1f));
+            float rollErr = p.Legacy110
+                ? LegacyRollGoal(sideN, levelN, phiLevel, bankW, p)
+                : LiftVectorRollGoal(s, p, inv, up, sideN, offRad, phiLevel, aimElev);
+            if (Mathf.Abs(rollErr) > 170f * Mathf.Deg2Rad) rollErr = rollSign * Mathf.Abs(rollErr); // keep the turn direction
+            else if (Mathf.Abs(rollErr) > 1e-3f) rollSign = Mathf.Sign(rollErr);
+            o.RollError = rollErr * Mathf.Rad2Deg;
+            float roll;
+            if (p.Legacy110)
+                roll = (p.SpeedScheduling && s.QRatio > 0f ? 1f / Mathf.Sqrt(Mathf.Max(qr, 1f)) : 1f) * (2.5f * rollErr + 0.08f * rate.z);
+            else
+                roll = RollCommand(s, p, rollErr, -rate.z, qr, ref o);
+
+            // 406, elevator: the error measured in the pitch plane (~ atan2(d.y, d.z) for small angles).
+            float pitchErr = offRad * sideN.y;
+            float pull = pitchScale * (p.PitchGain * pitchErr + p.PitchDamping * rate.x);
+            float pushLimit = pushMode ? p.MaxPush : p.MaxPush * (1f - bankW);
+            if (pull < -pushLimit) pull = -pushLimit;
+            if (p.AoALimit > 0f)
+            {
+                if (pull > 0f) pull *= Mathf.Clamp01((p.AoALimit - aoa) / 3f);
+                if (aoa > p.AoALimit) pull = Mathf.Min(pull, -0.1f * (aoa - p.AoALimit));
+                float negLimit = -0.5f * p.AoALimit;
+                if (pull < 0f) pull *= Mathf.Clamp01((aoa - negLimit) / 2f);
+            }
+            // Blackout protection: the instructor does the pulling, so it also keeps the pilot awake. The cap on the
+            // pull follows the g excess over the limit the game's blood-pressure model allows right now.
+            if (s.GLimit > 0f)
+            {
+                pullMax = Mathf.Clamp(pullMax - dt * GGovernorRate * (s.GForce - s.GLimit) / s.GLimit, 0.05f, 1f);
+                if (pull > pullMax) pull = pullMax;
+            }
+            else pullMax = 1f;
+            o.PullLimit = pullMax;
+
+            // 407, rudder: lateral error, mostly for fine aiming; on the ground it steers the nose wheel.
+            float yaw;
+            if (s.OnGround && p.Legacy110)
+            {
+                yaw = 4f * (offRad * sideN.x) - 0.2f * rate.y;
+            }
+            else if (s.OnGround)
+            {
+                // The raw aim, without the feed-forward: mouse drags arrive in uneven steps per frame, and
+                // extrapolating them made the steering twitch.
+                yaw = GroundSteer(s, p, rawAim, rate.y, dt);
+            }
+            else
+            {
+                // The fly-by-wire takes the rudder as a yaw-RATE demand: a 100 deg error once asked a PB-22 for
+                // 1 rad/s of yaw in a 7 g turn. The rudder only points the nose for the last few degrees.
+                float yawErr = offRad * sideN.x;
+                float yawErrMax = p.RudderMaxError * Mathf.Deg2Rad;
+                if (yawErrMax > 0f && !p.Legacy110) yawErr = Mathf.Clamp(yawErr, -yawErrMax, yawErrMax);
+                yaw = p.YawGain * yawErr * Mathf.Lerp(1f, p.RudderLargeAngleFactor, bankW) - p.YawDamping * rate.y;
+                groundYaw = 0f;
+            }
+
+            o.Pitch = Mathf.Clamp(-pull, -1f, 1f);
+            o.Roll = Mathf.Clamp(roll, -1f, 1f);
+            o.Yaw = Mathf.Clamp(yaw, -1f, 1f);
+            return o;
+        }
+
+        /// <summary>
+        /// Where the lift should point, as a roll from the current (predicted) attitude. The turn the error asks for
+        /// (TurnGain x error) plus the aim's own motion (feed-forward) is turned into an acceleration at the current
+        /// speed, capped at MaxTurnG; gravity is added; the aircraft banks so its lift points along the sum. Small
+        /// sideways errors therefore give small, coordinated banks, tracking a moving aim gives the bank its turn
+        /// rate needs, large errors give bank-to-turn, and no error gives wings level - continuously, with no
+        /// thresholds for the goal to flip across (flight records showed the old threshold blend rocking the wings
+        /// when the aim sat a few degrees to the side).
+        /// </summary>
+        private float LiftVectorRollGoal(AircraftState s, InstructorParams p, Quaternion inv, Vector3 up, Vector2 sideN, float offRad, float phiLevel, float aimElev)
+        {
+            Vector3 wa = inv * aimRateSlow;
+            Vector2 eB = sideN * offRad;                          // target offset, rad, body frame (x right, y up)
+            Vector2 vB = new Vector2(wa.y, -wa.x);                // aim motion, rad/s, body frame
+            float vMax = AimRateFFMax * Mathf.Deg2Rad;            // flicks are not tracking: cap what the feed-forward sees
+            if (vB.sqrMagnitude > vMax * vMax) vB = vB * (vMax / vB.magnitude);
+            float speed = Mathf.Max(s.Velocity.magnitude, 30f);
+            float aMax = Mathf.Max(1f, p.MaxTurnG) * 9.81f;
+            Vector2 aE = eB * (p.TurnGain * speed);               // from the error
+            if (aE.sqrMagnitude > aMax * aMax) aE = aE * (aMax / aE.magnitude);
+            // From the aim's motion: only its sideways part (in the level frame) sets the bank; vertical aim motion
+            // is the pitch channel's business, and letting it shrink the lift's vertical part gave steep banks.
+            Vector2 aF = RotateRoll(vB * (p.AimRateFeedForward * speed), -phiLevel);
+            aF.y = 0f;
+            float fMax = AimFFMaxG * 9.81f;
+            aF.x = Mathf.Clamp(aF.x, -fMax, fMax);
+            aF = RotateRoll(aF, phiLevel);
+            Vector2 aB = aE + aF;                                 // wanted acceleration, m/s^2
+            if (aB.sqrMagnitude > aMax * aMax) aB = aB * (aMax / aB.magnitude);
+
+            // In the level frame (y = world up seen around the nose) gravity can be added.
+            float levelMag = new Vector2(up.x, up.y).magnitude; // ~ cos(pitch)
+            Vector2 aL = RotateRoll(aB, -phiLevel);
+            float gl = 9.81f * levelMag;
+            Vector2 lift = new Vector2(aL.x, gl + aL.y);
+            // Only the error itself may ask for an inverted roll-and-pull, and not while pushing.
+            float errorLiftY = gl + RotateRoll(aE, -phiLevel).y;
+            if (pushMode || errorLiftY > 0f) lift.y = Mathf.Max(lift.y, 0.3f * gl);
+            // A slow-rolling aircraft (a PB-22 rolls ~35 deg/s at full stick) needs seconds to come back from
+            // past 90 deg; flight records showed it rolling to 123 deg to bring the nose down to an aim on the
+            // horizon, then sinking 500 m while it rolled back. For an aim near the horizon such aircraft keep the
+            // lift at or above horizontal and let gravity lower the nose; for an aim well below they may still roll
+            // over and pull.
+            if (p.SlowRollBankLimit && !pushMode && lift.y < 0f)
+            {
+                float rMax = s.RollRatePerStick > 0.1f ? s.RollRatePerStick : 3f;
+                if (s.RollRateEff > 0.05f) rMax = Mathf.Min(rMax, s.RollRateEff);
+                float slow = 1f - SmoothStep(0.6f, 1.5f, rMax);
+                float nearHorizon = SmoothStep(-35f, -10f, aimElev * Mathf.Rad2Deg);
+                lift.y *= 1f - slow * nearHorizon;
+            }
+            float phiGoal = lift.sqrMagnitude > 1e-6f ? Mathf.Atan2(lift.x, lift.y) : 0f;
+            float rollLevel = WrapPi(phiLevel + phiGoal);
+
+            // Near the vertical the horizon is no reference: put the lift on the wanted acceleration directly.
+            float rollBody = !pushMode && aB.sqrMagnitude > 1e-4f ? Mathf.Atan2(aB.x, aB.y) : 0f;
+            float wv = SmoothStep(0.1f, 0.3f, levelMag);
+            return WrapPi(rollBody + WrapPi(rollLevel - rollBody) * wv);
+        }
+
+        /// <summary>The 1.1.0 roll goal (threshold blend between wings level and lift on the target), for the tests.</summary>
+        private float LegacyRollGoal(Vector2 sideN, Vector2 levelN, float phiLevel, float bankW, InstructorParams p)
+        {
+            Vector2 liftGoal;
+            if (pushMode) liftGoal = -sideN;
+            else
+            {
+                liftGoal = sideN + levelN * p.GravityCompensation;
+                liftGoal = liftGoal.sqrMagnitude > 1e-6f ? liftGoal.normalized : sideN;
+            }
+            float phiLift = Mathf.Atan2(liftGoal.x, liftGoal.y);
+            float diff = WrapPi(phiLift - phiLevel);
+            if (Mathf.Abs(diff) > 170f * Mathf.Deg2Rad) diff = blendSign * Mathf.Abs(diff);
+            else if (Mathf.Abs(diff) > 1e-3f) blendSign = Mathf.Sign(diff);
+            return WrapPi(phiLevel + diff * bankW);
+        }
+
+        /// <summary>Rotates a body x-y vector by a roll angle (rad, + = right), as roll angles are measured here.</summary>
+        private static Vector2 RotateRoll(Vector2 v, float angle)
+        {
+            float c = Mathf.Cos(angle), sn = Mathf.Sin(angle);
+            return new Vector2(v.x * c + v.y * sn, -v.x * sn + v.y * c);
+        }
+
+        /// <summary>
+        /// Roll, flown as a roll-rate request. Flight records of the F-4E showed the game's roll response to be
+        /// close to a pure integrator (roll acceleration ~ authority x aileron, authority ~ dynamic pressure, about
+        /// 0.1 s delay) wrapped in a weak fly-by-wire rate loop. A fixed angle gain was far too fast at low speed
+        /// (wing rock after take-off). So: the asked roll rate scales with dynamic pressure, the roll-out starts
+        /// early enough for the aircraft to stop in time, and the stick is the asked rate divided by the roll rate
+        /// the aircraft really gives per unit stick. That is the fly-by-wire's nominal value for aircraft that
+        /// follow it (F-4E), but heavily damped ones with a weak fly-by-wire loop fall far short of it (PB-22:
+        /// ~0.5 rad/s per unit stick against a nominal 3), so the learned steady roll rate per stick is used when
+        /// it is lower - otherwise such aircraft got a fifth of the stick they needed and rolled out at 10 deg/s.
+        /// </summary>
+        private static float RollCommand(AircraftState s, InstructorParams p, float rollErrPredicted, float rollRate, float qr, ref InstructorOutput o)
+        {
+            // Back from the predicted to the current attitude: rolling right turns the predicted frame right by p*T.
+            float e = rollErrPredicted + rollRate * Mathf.Max(0f, p.LeadTime);
+
+            // Near the ground the bank is limited so the lower wing tip keeps WingtipClearance (lift-off, low flying).
+            if (p.WingtipClearance > 0f && s.HalfSpan > 0.5f && !s.OnGround)
+            {
+                float room = s.RadarAltitude - p.WingtipClearance;
+                float bank = BankAngle(s.Rotation);
+                if (room < s.HalfSpan && Mathf.Abs(bank) < 120f * Mathf.Deg2Rad)
+                {
+                    float maxBank = Mathf.Max(Mathf.Asin(Mathf.Clamp01(room / s.HalfSpan)), 2f * Mathf.Deg2Rad);
+                    e = Mathf.Clamp(bank + e, -maxBank, maxBank) - bank;
+                }
+            }
+
+            float authorityRef = s.RollAuthority > 0f ? s.RollAuthority : p.RollAuthority;
+            float authority = Mathf.Max(0.2f, authorityRef * Mathf.Clamp(qr, 0.15f, 2.5f)); // rad/s^2 at full aileron
+            // Effective error: what is left once the actuation lag and the stopping distance are taken off.
+            float stop = rollRate * Mathf.Abs(rollRate) / (2f * authority * Mathf.Clamp(p.RollStopMargin, 0.2f, 1f));
+            float eEff = e - rollRate * p.RollLagTime - stop;
+
+            float k = p.RollGain;
+            if (p.SpeedScheduling) k *= Mathf.Clamp(qr, 0.3f, 1.5f) * Mathf.Clamp(authorityRef / 5f, 0.5f, 1f);
+            float perStick = s.RollRatePerStick > 0.1f ? s.RollRatePerStick : 3f;
+            if (s.RollRateEff > 0.05f) perStick = Mathf.Min(perStick, s.RollRateEff);
+            float rateCmd = Mathf.Clamp(k * eEff, -perStick, perStick);
+            o.RollGainScale = k;
+            o.RollRateCmd = rateCmd * Mathf.Rad2Deg;
+
+            if (s.FlyByWire && s.FbwActive && s.RollRatePerStick > 0.1f)
+                return rateCmd / perStick;                   // what the aircraft settles at per unit stick
+            // direct aileron: hold the asked rate against the aircraft's own roll damping, close the rate loop here
+            return (s.RollDamping * rateCmd + (rateCmd - rollRate) / 0.3f) / authority;
+        }
+
+        /// <summary>
+        /// Nose-wheel steering. Asks for a gentle yaw rate toward the aim from the CURRENT heading error, without
+        /// the prediction and damping terms: on the ground they made the game's own yaw-rate loop saw back and forth.
+        /// </summary>
+        private float GroundSteer(AircraftState s, InstructorParams p, Vector3 aim, float yawRate, float dt)
+        {
+            Vector3 dc = Quaternion.Inverse(s.Rotation) * aim;
+            float headingErr = Mathf.Atan2(dc.x, Mathf.Max(dc.z, 1e-3f));
+            float rateCmd = Mathf.Clamp(p.GroundYawGain * headingErr, -p.GroundYawRateMax, p.GroundYawRateMax);
+            float cmd = s.FbwActive ? rateCmd : Mathf.Clamp(p.GroundSteerGain * (rateCmd - yawRate), -1f, 1f);
+            float k = p.GroundYawSmoothing > 0f ? 1f - Mathf.Exp(-dt / p.GroundYawSmoothing) : 1f;
+            groundYaw = Mathf.Lerp(groundYaw, cmd, k);
+            return groundYaw;
+        }
+
+        /// <summary>Bank angle relative to the horizon (rad, + = right wing down).</summary>
+        private static float BankAngle(Quaternion rot)
+        {
+            Vector3 f = rot * Vector3.forward, u = rot * Vector3.up;
+            Vector3 rh = Vector3.Cross(Vector3.up, f);
+            if (rh.sqrMagnitude < 1e-6f) return 0f;
+            rh = rh.normalized;
+            return Mathf.Atan2(Vector3.Dot(u, rh), Vector3.Dot(u, Vector3.up));
+        }
+
+        /// <summary>
+        /// Ground-collision guard. Works out the steepest dive from which a pull-out still fits into the radar
+        /// altitude (pull-out arc at GroundPullG plus the sink during GroundReactionTime, times GroundMargin, above
+        /// GroundClearance) and raises the aim so the flight path - not just the nose - stays above that dive.
+        /// Below the clearance height it asks for a climb of up to GroundPullUpDeg.
+        /// It only guards against sinking the player did not ask for: when the aim itself lies on the ground closer
+        /// than GroundAimYieldDistance (a target being attacked, a drone flown into its target) it stands aside,
+        /// as the War Thunder instructor would fly into the aim point too.
+        /// </summary>
+        private static Vector3 AvoidTerrain(Vector3 aim, Vector3 rawAim, AircraftState s, InstructorParams p, out float urgency, out bool yield)
+        {
+            urgency = 0f;
+            yield = false;
+            if (p.GroundAimYieldDistance > 0f && rawAim.y < -1e-3f &&
+                Mathf.Max(s.RadarAltitude, 0f) / -rawAim.y < p.GroundAimYieldDistance)
+            {
+                yield = true;
+                return aim;
+            }
+            float speed = s.Velocity.magnitude;
+            if (speed < 20f) return aim;
+            float hAvail = s.RadarAltitude - p.GroundClearance;
+            float minPathDeg;
+            if (hAvail <= 0f)
+            {
+                minPathDeg = p.GroundPullUpDeg * Mathf.Clamp01(-hAvail / Mathf.Max(p.GroundClearance, 1f));
+            }
+            else
+            {
+                float radius = speed * speed / (9.81f * (Mathf.Max(1.5f, p.GroundPullG) - 1f));
+                minPathDeg = -SafeDive(hAvail / Mathf.Max(1f, p.GroundMargin), speed, radius, Mathf.Max(0f, p.GroundReactionTime));
+            }
+            if (minPathDeg <= -89f) return aim;
+
+            // The nose flies above the flight path by about the angle of attack: keep that offset.
+            float pathDeg = Mathf.Asin(Mathf.Clamp(s.Velocity.y / speed, -1f, 1f)) * Mathf.Rad2Deg;
+            float noseDeg = Mathf.Asin(Mathf.Clamp((s.Rotation * Vector3.forward).y, -1f, 1f)) * Mathf.Rad2Deg;
+            float minElev = minPathDeg + Mathf.Clamp(noseDeg - pathDeg, 0f, 15f);
+            float aimElev = Mathf.Asin(Mathf.Clamp(aim.y, -1f, 1f)) * Mathf.Rad2Deg;
+            if (aimElev >= minElev) return aim;
+            urgency = Mathf.Clamp01((minElev - aimElev) / 15f);
+
+            Vector3 flat = new Vector3(aim.x, 0f, aim.z);
+            if (flat.sqrMagnitude < 1e-6f) flat = new Vector3(s.Velocity.x, 0f, s.Velocity.z);
+            if (flat.sqrMagnitude < 1e-6f)
+            {
+                flat = s.Rotation * Vector3.forward;
+                flat.y = 0f;
+            }
+            if (flat.sqrMagnitude < 1e-6f) flat = Vector3.forward;
+            flat.Normalize();
+            float e = Mathf.Clamp(minElev, -89f, 89f) * Mathf.Deg2Rad;
+            return (flat * Mathf.Cos(e) + Vector3.up * Mathf.Sin(e)).normalized;
+        }
+
+        /// <summary>Steepest dive angle (deg) whose pull-out needs no more than <paramref name="height"/> metres.</summary>
+        private static float SafeDive(float height, float speed, float radius, float reaction)
+        {
+            // altitude used: arc radius * (1 - cos g) + sink during the reaction time; grows with the dive angle g
+            float lo = 0f, hi = 0.5f * Mathf.PI;
+            if (radius + speed * reaction <= height) return 90f;
+            for (int i = 0; i < 14; i++)
+            {
+                float mid = 0.5f * (lo + hi);
+                float need = radius * (1f - Mathf.Cos(mid)) + speed * Mathf.Sin(mid) * reaction;
+                if (need > height) hi = mid; else lo = mid;
+            }
+            return lo * Mathf.Rad2Deg;
+        }
+
+        private static float WrapPi(float a)
+        {
+            while (a > Mathf.PI) a -= 2f * Mathf.PI;
+            while (a <= -Mathf.PI) a += 2f * Mathf.PI;
+            return a;
+        }
+
+        internal static float SmoothStep(float a, float b, float x)
+        {
+            if (b <= a) return x >= b ? 1f : 0f;
+            float t = Mathf.Clamp01((x - a) / (b - a));
+            return t * t * (3f - 2f * t);
+        }
+
+        internal static float Bank(Quaternion rot)
+        {
+            return BankAngle(rot);
+        }
+
+        internal static float Wrap(float a)
+        {
+            return WrapPi(a);
+        }
+    }
+
+    /// <summary>
+    /// Learns how an aircraft rolls from what it does in flight:
+    ///   d(p)/dt = A * q * aileron(t - delay) - B * sqrt(q) * p
+    /// q = dynamic pressure relative to corner speed, aileron = the control-surface command after the game's
+    /// fly-by-wire, p = roll rate. A is the roll authority at corner-speed dynamic pressure (rad/s^2 per unit
+    /// aileron), B the aerodynamic roll damping there (1/s). Exponentially weighted least squares over about
+    /// Memory seconds of flight. Fitted on flight records: F-4E A ~ 5, B ~ 0 (an integrator: the fly-by-wire does
+    /// the damping); PB-22 A ~ 1.1, B ~ 2.2 (a heavily damped airframe that settles at ~35 deg/s at full aileron).
+    /// </summary>
+    public sealed class RollLearner
+    {
+        public float Memory = 8f;
+        // weighted sums for the regressors x1 = q * aileron, x2 = -sqrt(q) * p, x3 = 1 (a small constant roll
+        // moment - trim, asymmetric stores - that would otherwise leak into the other two)
+        private float s11, s12, s13, s22, s23, s33, s1y, s2y, s3y;
+        public float A, B;     // learned values (valid when Valid)
+        public bool Valid;
+
+        public void Reset()
+        {
+            s11 = s12 = s13 = s22 = s23 = s33 = s1y = s2y = s3y = 0f;
+            A = B = 0f;
+            Valid = false;
+        }
+
+        /// <param name="aileronDelayed">control-surface command a few physics steps before</param>
+        /// <param name="rollRate">rad/s, + = right</param>
+        /// <param name="rollAccel">rad/s^2, measured</param>
+        /// <param name="qr">dynamic pressure / corner-speed dynamic pressure</param>
+        public void Add(float aileronDelayed, float rollRate, float rollAccel, float qr, float dt)
+        {
+            if (qr < 0.05f || dt <= 0f) return;
+            float x1 = qr * aileronDelayed, x2 = -Mathf.Sqrt(qr) * rollRate, y = rollAccel;
+            float l = Mathf.Exp(-dt / Mathf.Max(1f, Memory));
+            s11 = l * s11 + x1 * x1; s12 = l * s12 + x1 * x2; s13 = l * s13 + x1;
+            s22 = l * s22 + x2 * x2; s23 = l * s23 + x2; s33 = l * s33 + 1f;
+            s1y = l * s1y + x1 * y; s2y = l * s2y + x2 * y; s3y = l * s3y + y;
+            if (s11 < 2f || s22 < 0.3f) return;            // not enough aileron / roll-rate activity yet
+            // Cramer's rule on the 3x3 normal equations
+            float c11 = s22 * s33 - s23 * s23, c12 = s12 * s33 - s23 * s13, c13 = s12 * s23 - s22 * s13;
+            float det = s11 * c11 - s12 * c12 + s13 * c13;
+            if (det < 0.02f * s11 * s22 * s33) return;     // aileron and roll rate too alike to tell authority from damping
+            float a = (s1y * c11 - s12 * (s2y * s33 - s23 * s3y) + s13 * (s2y * s23 - s22 * s3y)) / det;
+            float b = (s11 * (s2y * s33 - s23 * s3y) - s1y * c12 + s13 * (s12 * s3y - s2y * s13)) / det;
+            if (a < 0.2f || a > 60f) return;
+            b = Mathf.Clamp(b, 0f, 20f);
+            if (!Valid)
+            {
+                A = a;
+                B = b;
+                Valid = true;
+            }
+            else
+            {
+                A = Mathf.Lerp(A, a, 0.02f);
+                B = Mathf.Lerp(B, b, 0.02f);
+            }
+        }
+
+        /// <summary>
+        /// The roll rate (rad/s) the aircraft settles at per unit stick, through the fly-by-wire roll channel when
+        /// there is one: aileron = (1 - remap) * stick + remap * tightness * (ratePerStick * stick - p). 0 = no
+        /// fixed value (an undamped airframe keeps accelerating: the fly-by-wire's own value applies).
+        /// </summary>
+        public static float SteadyRatePerStick(float a, float b, float qr, bool fbw, float remap, float tightness, float ratePerStick)
+        {
+            float aq = a * qr, bq = b * Mathf.Sqrt(Mathf.Max(qr, 0f));
+            if (aq <= 0f) return 0f;
+            float c1 = 1f, c2 = 0f;
+            if (fbw)
+            {
+                c1 = (1f - remap) + remap * tightness * ratePerStick;
+                c2 = remap * tightness;
+            }
+            float den = aq * c2 + bq;
+            if (den < 1e-3f) return 0f;
+            return aq * c1 / den;
+        }
+    }
+
+    /// <summary>Tuning values of the helicopter instructor.</summary>
+    public sealed class HeloParams
+    {
+        public float MaxPitchDown = 30f;      // deg of nose-down attitude the aim may ask for (that is what drives a helicopter forward)
+        public float MaxPitchUp = 20f;        // deg of nose-up attitude
+        public float MaxBank = 35f;           // deg of bank for turns at speed
+        public float TurnRate = 45f;          // deg/s, top heading rate (hover); at speed the bank limit caps it
+        public float HeadingGain = 1.5f;      // 1/s: heading rate asked per rad of heading error
+        public float AttitudeGain = 3f;       // 1/s: pitch / bank rate asked per rad of attitude error
+        public float CoordinatedSpeed = 35f;  // m/s from which turns are banked like an aeroplane's (flat pedal turns below a third of it)
+        public float TrackGain = 0.8f;        // 1/s at speed: turn rate of the flight path asked per rad of its bearing error
+        public float SlipGain = 1f;           // 1/s at speed: how fast the pedals bring the nose onto the flight path
+        public float AttitudeLead = 0.2f;     // s: pitch and bank are judged where the current rates take them this much later
+        public float RateFilterTime = 0.05f;  // s, low-pass on the measured angular velocity
+        // Test hook (not in the config): the 1.3.0 law, which banked on the NOSE heading error at speed.
+        internal bool Legacy130 = false;
+    }
+
+    /// <summary>
+    /// Helicopter instructor, as in War Thunder's helicopter mouse aim: the player points where the helicopter
+    /// should go and keeps the collective (Nuclear Option's throttle), the instructor works cyclic and pedals.
+    /// The nose is turned to the aim's bearing (pedals in the hover, banked turns at speed) and pitched to the
+    /// aim's elevation within limits - nose down to fly forward or to bring the guns onto a ground target, nose
+    /// up to slow down. Nuclear Option's helicopter fly-by-wire (HeloControlsFilter.HeloFlyByWire) takes body
+    /// angular rates (stick x maxAngularVel), so the wanted attitude change is turned into body rates.
+    /// </summary>
+    public sealed class HeloInstructor
+    {
+        private const float DirectRateGain = 0.8f; // stick per rad/s of rate error when there is no fly-by-wire
+        private Vector3 omegaFiltered;
+        private bool hasPrev;
+
+        public void Reset()
+        {
+            hasPrev = false;
+        }
+
+        /// <param name="rateScale">rad/s per unit stick of the fly-by-wire (x pitch, y yaw, z roll); zero = none</param>
+        public InstructorOutput Step(AircraftState s, Vector3 desired, HeloParams p, Vector3 rateScale, float dt)
+        {
+            InstructorOutput o = new InstructorOutput();
+            o.PullLimit = 1f;
+            if (!hasPrev || p.RateFilterTime <= 0f) omegaFiltered = s.AngularVelocity;
+            else omegaFiltered = Vector3.Lerp(omegaFiltered, s.AngularVelocity, 1f - Mathf.Exp(-dt / p.RateFilterTime));
+            hasPrev = true;
+
+            Vector3 aim = desired.sqrMagnitude > 1e-8f ? desired.normalized : s.Rotation * Vector3.forward;
+            o.EffectiveAim = aim;
+            Vector3 f = s.Rotation * Vector3.forward;
+            o.OffAngle = Vector3.Angle(f, aim);
+            if (s.OnGround) return o; // on the skids or wheels: cyclic and pedals centred, the collective lifts off
+
+            float heading = Mathf.Atan2(f.x, f.z);
+            float pitch = Mathf.Asin(Mathf.Clamp(f.y, -1f, 1f));
+            float bank = Instructor.Bank(s.Rotation);
+            Vector3 hf = new Vector3(f.x, 0f, f.z);
+            float vf = hf.sqrMagnitude > 1e-6f ? Vector3.Dot(s.Velocity, hf.normalized) : 0f;
+            float coord = Instructor.SmoothStep(p.CoordinatedSpeed / 3f, p.CoordinatedSpeed, vf);
+
+            // Heading. In the hover the pedals turn the nose to the aim's bearing.
+            float maxTurn = p.TurnRate * Mathf.Deg2Rad;
+            float maxBank = p.MaxBank * Mathf.Deg2Rad;
+            float bankTurn = 9.81f * Mathf.Tan(maxBank) / Mathf.Max(vf, 1f);
+            Vector3 ah = new Vector3(aim.x, 0f, aim.z);
+            float aimBearing = Mathf.Atan2(aim.x, aim.z);
+            float headErr = ah.sqrMagnitude > 1e-6f ? Instructor.Wrap(aimBearing - heading) : 0f;
+            float psiDot, bankGoal;
+            if (p.Legacy130)
+            {
+                maxTurn = Mathf.Lerp(maxTurn, Mathf.Min(maxTurn, bankTurn), coord);
+                psiDot = Mathf.Clamp(p.HeadingGain * headErr, -maxTurn, maxTurn);
+                bankGoal = coord * Mathf.Clamp(Mathf.Atan(Mathf.Max(vf, 0f) * psiDot / 9.81f), -maxBank, maxBank);
+            }
+            else
+            {
+                // At speed the bank turns the FLIGHT PATH toward the aim's bearing - the path follows the bank at
+                // once (the rotor's lift is tilted), while the nose only follows the path through weathervaning,
+                // about a second later. Banking on the nose heading put that lag inside the loop: at 66 m/s a 3 deg
+                // heading error asked for 26 deg of bank and the SAH-46 rocked +-38 deg every 4-5 s. The pedals keep
+                // the nose on the path (sideslip to zero), so the nose still ends up on the aim.
+                float psiHover = Mathf.Clamp(p.HeadingGain * headErr, -maxTurn, maxTurn);
+                Vector3 vh = new Vector3(s.Velocity.x, 0f, s.Velocity.z);
+                float track = vh.sqrMagnitude > 25f ? Mathf.Atan2(vh.x, vh.z) : heading;
+                float trackErr = ah.sqrMagnitude > 1e-6f ? Instructor.Wrap(aimBearing - track) : 0f;
+                float speedTurn = Mathf.Min(maxTurn, bankTurn);
+                float psiTrack = Mathf.Clamp(p.TrackGain * trackErr, -speedTurn, speedTurn);
+                bankGoal = coord * Mathf.Clamp(Mathf.Atan(Mathf.Max(vf, 0f) * psiTrack / 9.81f), -maxBank, maxBank);
+                Vector3 vb = Quaternion.Inverse(s.Rotation) * s.Velocity;
+                float slip = vb.sqrMagnitude > 25f ? Mathf.Atan2(vb.x, Mathf.Max(vb.z, 1f)) : 0f; // + = moving right of the nose
+                psiDot = Mathf.Lerp(psiHover, Mathf.Clamp(psiTrack + p.SlipGain * slip, -maxTurn, maxTurn), coord);
+            }
+
+            // Attitude: nose to the aim's elevation within the limits. Pitch and bank are judged a little ahead
+            // (AttitudeLead) from the measured rates: the fly-by-wire's PI loop and the rotor lag the asked rate,
+            // and without the lead the attitude overshot its goal.
+            float sphi = Mathf.Sin(bank), cphi = Mathf.Cos(bank), sth = Mathf.Sin(pitch), cth = Mathf.Cos(pitch);
+            Vector3 wl = Quaternion.Inverse(s.Rotation) * omegaFiltered;   // x nose-down, y nose-right, z roll-left
+            float pM = -wl.z, qM = -wl.x, rM = wl.y;
+            float thetaDotM = qM * cphi - rM * sphi;
+            float phiDotM = pM + (qM * sphi + rM * cphi) * sth / Mathf.Max(cth, 0.2f);
+            float lead = Mathf.Max(0f, p.AttitudeLead);
+            float pitchGoal = Mathf.Clamp(Mathf.Asin(Mathf.Clamp(aim.y, -1f, 1f)), -p.MaxPitchDown * Mathf.Deg2Rad, p.MaxPitchUp * Mathf.Deg2Rad);
+            float thetaDot = Mathf.Clamp(p.AttitudeGain * (pitchGoal - pitch - thetaDotM * lead), -1f, 1f);
+            float phiDot = Mathf.Clamp(p.AttitudeGain * Instructor.Wrap(bankGoal - bank - phiDotM * lead), -1.5f, 1.5f);
+            o.RollError = Instructor.Wrap(bankGoal - bank) * Mathf.Rad2Deg;
+
+            // Euler rates -> body rates (p roll right, q pitch up, r yaw right).
+            float pb = phiDot - psiDot * sth;
+            float qb = thetaDot * cphi + psiDot * sphi * cth;
+            float rb = -thetaDot * sphi + psiDot * cphi * cth;
+            o.RollRateCmd = pb * Mathf.Rad2Deg;
+
+            // Local angular velocity wanted, Unity frame: x nose-down, y nose-right, z roll-left.
+            Vector3 want = new Vector3(-qb, rb, -pb);
+            if (rateScale.x > 0.01f && rateScale.y > 0.01f && rateScale.z > 0.01f)
+            {
+                // HeloFlyByWire: target rate = (pitch * max.x, yaw * max.y, -roll * max.z)
+                o.Pitch = Mathf.Clamp(want.x / rateScale.x, -1f, 1f);
+                o.Yaw = Mathf.Clamp(want.y / rateScale.y, -1f, 1f);
+                o.Roll = Mathf.Clamp(-want.z / rateScale.z, -1f, 1f);
+            }
+            else
+            {
+                Vector3 have = Quaternion.Inverse(s.Rotation) * omegaFiltered;
+                Vector3 err = want - have;
+                o.Pitch = Mathf.Clamp(DirectRateGain * err.x, -1f, 1f);
+                o.Yaw = Mathf.Clamp(DirectRateGain * err.y, -1f, 1f);
+                o.Roll = Mathf.Clamp(-DirectRateGain * err.z, -1f, 1f);
+            }
+            return o;
+        }
+    }
+}

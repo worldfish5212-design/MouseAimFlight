@@ -1,0 +1,6 @@
+# offline test build output (tests\run.ps1)
+tests/bin/
+*.pdb
+# build output - shipped via GitHub Releases instead
+dist/
+release/
