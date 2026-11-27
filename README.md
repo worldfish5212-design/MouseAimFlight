@@ -194,3 +194,7 @@ Using the predicted attitude acts as built-in damping: when the aircraft is alre
 ## Disclaimer
 
 This is an unofficial fan-made mod. It is not affiliated with or endorsed by the developers of Nuclear Option or by Gaijin Entertainment. "War Thunder" is used only to describe the control style.
+
+## License
+
+[MIT](LICENSE) © 2026 worldfish5212-design

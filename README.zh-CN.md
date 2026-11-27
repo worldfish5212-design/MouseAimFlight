@@ -278,3 +278,7 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1
 - 旧配置文件中这几项会被重置为新默认值：`AngularAccelWeight`、`YawGain`、`PitchDamping`、`YawDamping`、`BankStartAngle`、`BankFullAngle`、`RudderLargeAngleFactor`。
 
 **1.0.0** 首个版本。
+
+## 许可证
+
+[MIT](LICENSE)
