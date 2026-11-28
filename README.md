@@ -41,7 +41,7 @@ The mod only writes the pilot's stick inputs. Everything after that — the game
    The default Steam location is `C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option`. You can find yours via Steam → right-click the game → *Manage* → *Browse local files*.
 4. Start the game and take off. Mouse aim is on by default; press **F5** for the third-person view.
 
-To check that it loaded, look for a line like `Mouse Aim Flight 1.3.1: 9/9 patches applied` in `BepInEx\LogOutput.log`.
+To check that it loaded, look for a line like `Mouse Aim Flight 1.3.4: 9/9 patches applied` in `BepInEx\LogOutput.log`.
 
 ### Updating
 
@@ -105,7 +105,11 @@ Turn on `5. HUD / DebugOverlay` in F1 to see live values. Common adjustments:
 | Symptom | Try |
 |---|---|
 | Too slow to respond | Increase `PitchGain` / `RollGain`, or reduce `LeadTime` |
-| Always lagging behind a crossing target | Increase `AimRateFeedForward` (max 1.5) or `AimLeadTime` (0.3 → 0.5) |
+| Always lagging behind a crossing target | Increase `AimRateFeedForward` (max 1.5) or `AimLeadTime` (0.3 → 0.5), or reduce `FineAimAngle` or `AimPersistence` |
+| Nose bobbing / wings rocking after small, quick mouse moves | Increase `AimPersistence` (0.5 → 0.8) |
+| Rocking side to side in fast dives / fine aiming | Increase `FineAimAngle` (3 → 4–6) or reduce `TurnSpeedCap` (1.2 → 1.0) |
+| Nose swinging left and right at high speed | Increase `RollRateTau` (0.5 → 0.8) |
+| Tail twitching / airframe buzzing in pitch at high speed | Increase `PitchSmoothing` (0.05 → 0.1) or reduce `PitchLeadFbw` |
 | Small lateral corrections too slow | Increase `TurnGain` (0.6 → 1) or `YawGain` |
 | Nose bobbing / overshooting in pitch | Increase `LeadTime` or `PitchDamping`, or reduce `PitchGain` |
 | Rolling back and forth / overshooting bank | Reduce `RollGain`, or reduce `RollStopMargin` / increase `RollLagTime`; keep `LearnRollAuthority` on |
@@ -125,7 +129,7 @@ Turn on `5. HUD / DebugOverlay` in F1 to see live values. Common adjustments:
 
 ## Compatibility and known limitations
 
-- Default parameters are calibrated from F-4E, PB-22 and SAH-46 flight records. Other aircraft learn their roll response in flight, but may still need tuning — flight records are very welcome.
+- Default parameters are calibrated from F-4E, PB-22, F-16 and SAH-46 flight records. Other aircraft learn their roll response in flight, but may still need tuning — flight records are very welcome.
 - Tilt-rotor and other VTOL types are treated as fixed-wing aircraft.
 - With TrackIR / Tobii head tracking, the cockpit view keeps head tracking and mouse aim works only in the F5 view.
 - Client-side only; other players don't need the mod.
@@ -146,7 +150,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -GameDir "C:\Program Files 
 
 ### Offline tests
 
-`tests/` contains closed-loop tests that compile the **same** `Instructor.cs` against a Unity math stub and fly it on simplified flight models built from the game's FBW code and fitted to real flight records (F-4E, PB-22, SAH-46). They check signs, convergence, overshoot, tracking lag, noise rejection, ground avoidance, G-LOC protection and helicopter behaviour, and replay recorded flights.
+`tests/` contains closed-loop tests that compile the **same** `Instructor.cs` against a Unity math stub and fly it on simplified flight models built from the game's FBW code and fitted to real flight records (F-4E, PB-22, F-16, SAH-46). They check signs, convergence, overshoot, tracking lag, noise rejection, ground avoidance, G-LOC protection and helicopter behaviour, and replay recorded flights.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\run.ps1
@@ -180,6 +184,12 @@ Using the predicted attitude acts as built-in damping: when the aircraft is alre
 | `tests/data/` | Flight records used for calibration and replay |
 
 ## Changelog
+
+**1.3.4** — F-16 attack run (from a flight record and video). Fixed the nose bobbing up and down after small aim adjustments, and the tail flapping while rolling. Mouse motion arrives in short bursts; the aim lead and the bank feed-forward extrapolated each flick as a fast-moving target (the error jumped from 0.4° to 8° and back), so the pitch went from full pull to push and back, the F-16's slow stabilator overshot (±50°/s pitch rate) and the wings rolled back and forth. Lead and feed-forward now follow only aim motion that lasts (`AimPersistence`, 0.5 s); steady tracking of a moving target is unchanged. New setting `6. Instructor / AimPersistence`.
+
+**1.3.3** — F-16 at high speed (from a flight record). Fixed the tail twitching constantly and the aircraft bobbing in pitch above ~1.3 × corner speed: the mod's pitch-rate feedback and the FBW's rate-limited stabilator formed a ~6 Hz limit cycle. On fly-by-wire aircraft, pitch is now judged only `PitchLeadFbw` (0.1 s) ahead and the pitch stick is smoothed (`PitchSmoothing`), fading in from corner speed (full at 1.4 ×); take-off and climb-out are unchanged. Fixed the nose swinging left and right in fast pull-ups and dives: at ~380 m/s the FBW keeps only about a fifth of its roll and yaw damping, and roll stick, rudder and sideslip couple strongly; the high-speed roll loop now uses the learned roll response and reaches the asked roll rate in `RollRateTau` (0.5 s). G-LOC protection overshoots less. Removed a small roll flicker in steady steep turns. New settings `6. Instructor / RollRateTau`, `PitchLeadFbw`, `PitchSmoothing`.
+
+**1.3.2** — Fixed uncontrolled side-to-side rocking in high-speed dive attacks (F-16). With the aim just below the flight path the wanted lift is near zero and its direction flipped between wings level and inverted; and the bank asked for by small errors and mouse drift grew with speed. Now the bank goal eases to wings level when little lift is wanted, small errors (< `FineAimAngle`, 3°) are corrected mostly with rudder and pitch, and above `TurnSpeedCap` × corner speed the sideways demand stops growing with speed. Fixed the wing-span measurement used for wingtip clearance. New settings `6. Instructor / FineAimAngle`, `TurnSpeedCap`.
 
 **1.3.1** — Fixed helicopters wobbling side to side in forward flight (bank now controls the flight path; pedals remove sideslip). New settings `8. Helicopter / TrackGain`, `AttitudeLead`.
 

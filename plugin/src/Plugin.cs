@@ -28,7 +28,7 @@ namespace MouseAimFlight
     {
         public const string PluginGuid = "mouseaim.flight.instructor";
         public const string PluginName = "Mouse Aim Flight";
-        public const string PluginVersion = "1.3.1";
+        public const string PluginVersion = "1.3.4";
 
         private void Awake()
         {

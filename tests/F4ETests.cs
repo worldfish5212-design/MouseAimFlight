@@ -12,6 +12,7 @@ using MouseAimFlight;
 internal static class F4ETests
 {
     public static string TraceName; // set by InstructorSim.exe trace "<case name>"
+    public static int TraceStride = 6; // physics steps between trace lines of FlyRecorded
 
     public sealed class FlyOptions
     {
@@ -26,6 +27,13 @@ internal static class F4ETests
     }
 
     public static readonly FlyOptions Default = new FlyOptions();
+
+    /// <summary>Sideslip of a model, deg (+ = moving right of the nose).</summary>
+    public static float SlipDeg(CalibratedModel m)
+    {
+        Vector3 vb = Quaternion.Inverse(m.Q) * m.V;
+        return vb.sqrMagnitude > 1f ? Mathf.Atan2(vb.x, vb.z) * Mathf.Rad2Deg : 0f;
+    }
 
     /// <summary>Feeds the recorded stick through a model and compares roll rate and fly-by-wire output.</summary>
     public static bool Replay(string csv, float from, float to, out string report)
@@ -95,6 +103,11 @@ internal static class F4ETests
         public float HeadingErrRms;
         public float RollRateRms;
         public float AltLoss, MaxBankWin, MinAlt = float.MaxValue, MaxG, MaxGLate, TipIntrusion = -99f;
+        public float PitchRateSd, PitchJitter, GSd, StabSd, YawRateRms; // second half of a run: pitch-rate and g wobble, stick and tail motion
+        // FlyRecorded: pitch-rate rms and reversals (past +-5 deg/s), mean |change| per step of the roll stick and of the
+        // control surfaces after the fly-by-wire (roll surface; stabilator where the model has one)
+        public float PitchRateRms, RollStickJitter, RollSurfaceJitter, StabJitter, MaxPitchRate;
+        public int PitchReversals;
         public float LearnedA, LearnedB, RollEff;
     }
 
@@ -139,6 +152,8 @@ internal static class F4ETests
             s.RollAuthority = learner.A;
             s.RollDamping = learner.B * Mathf.Sqrt(qr);
             s.RollRateEff = RollLearner.SteadyRatePerStick(learner.A, learner.B, qr, true, m.FbwRemap, m.RollTightnessValue, m.RollRatePerStick);
+            s.FbwRemap = m.FbwRemap;
+            s.FbwRollTightness = m.RollTightnessValue;
         }
         return s;
     }
@@ -270,7 +285,9 @@ internal static class F4ETests
         if (opt.Preset) PresetLearner(feed.L, opt.PresetA, opt.PresetB);
         Result res = new Result();
         res.Name = name;
-        float prevRoll = 0f, prevYawRate = 0f, sumP2 = 0f, winAlt0 = float.NaN;
+        float prevRoll = 0f, prevYawRate = 0f, sumP2 = 0f, sumR2 = 0f, winAlt0 = float.NaN;
+        float sumQ2 = 0f, prevQSign = 0f, sumRollJit = 0f, sumSurfJit = 0f, sumStabJit = 0f, sumPitchJit = 0f;
+        float prevRollOut = 0f, prevAil = 0f, prevStab = 0f, prevPitchOut = 0f;
         int step = 0, nP = 0;
         foreach (float[] r in rows)
         {
@@ -279,14 +296,15 @@ internal static class F4ETests
             Vector3 aim = Dir(r[AZ], r[EL]);
             AircraftState s = State(m, ground, feed != null ? feed.L : null, opt);
             InstructorOutput o = ins.Step(s, aim, prm, CalibratedModel.Dt);
-            if (name == TraceName && (step++ % 6) == 0)
+            if (name == TraceName && (step++ % TraceStride) == 0)
             {
                 Vector3 dc = Quaternion.Inverse(m.Q) * aim;
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "  t {0,5:0.00} spd {1,4:0} alt {2,5:0} | aim body x {3,6:0.0} y {4,6:0.0} deg | off {5,5:0.0} rollErr {6,6:0.0} | bank {7,6:0.0} pitch {8,5:0.0} p {9,6:0.0} pCmd {10,6:0.0} stick {11,5:0.00} pull {12,5:0.00} G {13,4:0.0} eff {14:0.00}",
+                    "  t {0,5:0.00} spd {1,4:0} alt {2,5:0} | aim body x {3,6:0.0} y {4,6:0.0} deg | off {5,5:0.0} rollErr {6,6:0.0} | bank {7,6:0.0} pitch {8,5:0.0} p {9,6:0.0} pCmd {10,6:0.0} stick {11,5:0.00} pull {12,5:0.00} G {13,4:0.0} eff {14:0.00} | r {15,6:0.0} rud {16,5:0.00} slip {17,5:0.00}",
                     trel, m.Speed, m.Alt, Mathf.Atan2(dc.x, dc.z) * Mathf.Rad2Deg, Mathf.Atan2(dc.y, dc.z) * Mathf.Rad2Deg,
                     o.OffAngle, o.RollError, Bank(m.Q), Mathf.Asin(Mathf.Clamp((m.Q * Vector3.forward).y, -1f, 1f)) * Mathf.Rad2Deg,
-                    m.P * Mathf.Rad2Deg, o.RollRateCmd, o.Roll, -o.Pitch, m.G, s.RollRateEff));
+                    m.P * Mathf.Rad2Deg, o.RollRateCmd, o.Roll, -o.Pitch, m.G, s.RollRateEff,
+                    m.R * Mathf.Rad2Deg, o.Yaw, SlipDeg(m)));
             }
             m.Step(o.Pitch, o.Roll, o.Yaw);
             if (feed != null && opt.Learn) feed.After(m, ground);
@@ -303,6 +321,27 @@ internal static class F4ETests
             float yr = m.R * Mathf.Rad2Deg;
             if (Mathf.Abs(yr) > 1f && prevYawRate != 0f && Mathf.Sign(yr) != prevYawRate) res.YawReversals++;
             if (Mathf.Abs(yr) > 1f) prevYawRate = Mathf.Sign(yr);
+            sumR2 += yr * yr;
+            res.YawRateRms = Mathf.Sqrt(sumR2 / nP);
+            float qd = m.Qr * Mathf.Rad2Deg;
+            sumQ2 += qd * qd;
+            res.PitchRateRms = Mathf.Sqrt(sumQ2 / nP);
+            res.MaxPitchRate = Mathf.Max(res.MaxPitchRate, Mathf.Abs(qd));
+            if (Mathf.Abs(qd) > 5f && prevQSign != 0f && Mathf.Sign(qd) != prevQSign) res.PitchReversals++;
+            if (Mathf.Abs(qd) > 5f) prevQSign = Mathf.Sign(qd);
+            float stabNow = m is F16Model ? ((F16Model)m).LastStab : 0f;
+            if (nP > 1)
+            {
+                sumRollJit += Mathf.Abs(o.Roll - prevRollOut);
+                sumSurfJit += Mathf.Abs(m.LastAileron - prevAil);
+                sumStabJit += Mathf.Abs(stabNow - prevStab);
+                sumPitchJit += Mathf.Abs(o.Pitch - prevPitchOut);
+                res.RollStickJitter = sumRollJit / (nP - 1);
+                res.RollSurfaceJitter = sumSurfJit / (nP - 1);
+                res.StabJitter = sumStabJit / (nP - 1);
+                res.PitchJitter = sumPitchJit / (nP - 1);
+            }
+            prevRollOut = o.Roll; prevAil = m.LastAileron; prevStab = stabNow; prevPitchOut = o.Pitch;
             res.LateOff = Mathf.Max(res.LateOff, Vector3.Angle(m.Q * Vector3.forward, aim));
             if (opt.WindowFrom >= 0f && trel >= opt.WindowFrom && trel <= opt.WindowTo)
             {
@@ -327,6 +366,12 @@ internal static class F4ETests
         public float MaxBankGoal;               // largest |bank + roll still wanted| (deg)
         public float RollBackOverbanked = float.NaN; // mean roll stick toward wings level where the recorded |bank| > 100
         public float MaxRudder;                 // largest |yaw stick|
+        public int GoalFlips;                   // roll goal jumping by more than 90 deg from one step to the next
+        public int StickReversals;              // roll stick swinging past +-0.5 the other way
+        public int Steps;
+        public float PitchJitter;               // mean |change| of the pitch stick per physics step
+        public float RollJitter;                // mean |change| of the roll stick per physics step
+        public float GoalJitter;                // mean |change| of the roll goal per physics step (deg)
     }
 
     /// <summary>
@@ -349,7 +394,8 @@ internal static class F4ETests
         Instructor ins = new Instructor();
         Decisions d = new Decisions();
         d.Name = name;
-        float t0 = float.NaN, sumPull = 0f, sumBack = 0f; int nPull = 0, nBack = 0;
+        float t0 = float.NaN, sumPull = 0f, sumBack = 0f, prevGoal = float.NaN, prevStick = 0f, prevPitch = float.NaN, sumJit = 0f; int nPull = 0, nBack = 0, nJit = 0;
+        float prevRollStick = 0f, sumRollJit = 0f, sumGoalJit = 0f;
         foreach (string l in lines.Skip(1))
         {
             string[] f = l.Split(',');
@@ -376,6 +422,8 @@ internal static class F4ETests
                 s.RollAuthority = learnedA;
                 s.RollDamping = learnedB * Mathf.Sqrt(s.QRatio);
                 s.RollRateEff = RollLearner.SteadyRatePerStick(learnedA, learnedB, s.QRatio, true, remap, tightness, s.RollRatePerStick);
+                s.FbwRemap = remap;
+                s.FbwRollTightness = tightness;
                 s.HalfSpan = halfSpan;
             }
             else s.RollAuthority = 2f; // what 1.2.0 had learned for this aircraft (its floor)
@@ -385,9 +433,36 @@ internal static class F4ETests
             if (Mathf.Abs(bank) < 135f) d.MaxBankGoal = Mathf.Max(d.MaxBankGoal, Mathf.Abs(bank + o.RollError));
             if (Mathf.Abs(bank) > 100f) { sumBack += -Mathf.Sign(bank) * o.Roll; nBack++; }
             d.MaxRudder = Mathf.Max(d.MaxRudder, Mathf.Abs(o.Yaw));
+            float goal = bank + o.RollError;
+            if (!float.IsNaN(prevGoal) && Mathf.Abs(Mathf.DeltaAngle(prevGoal, goal)) > 90f) d.GoalFlips++;
+            if (!float.IsNaN(prevGoal)) sumGoalJit += Mathf.Min(Mathf.Abs(Mathf.DeltaAngle(prevGoal, goal)), 90f);
+            prevGoal = goal;
+            if (!float.IsNaN(prevPitch))
+            {
+                sumJit += Mathf.Abs(o.Pitch - prevPitch);
+                sumRollJit += Mathf.Abs(o.Roll - prevRollStick);
+                nJit++;
+            }
+            prevPitch = o.Pitch;
+            prevRollStick = o.Roll;
+            if (Mathf.Abs(o.Roll) > 0.5f)
+            {
+                if (prevStick != 0f && Mathf.Sign(o.Roll) != prevStick) d.StickReversals++;
+                prevStick = Mathf.Sign(o.Roll);
+            }
+            d.Steps++;
+            if (name == TraceName && d.Steps % 3 == 0)
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "  t {0,6:0.00} bank {1,6:0.0} aoa {2,5:0.0} off {3,5:0.0} rollErr {4,7:0.0} goal {5,7:0.0} stick {6,5:0.00} pull {7,5:0.00} push {8}",
+                    t, bank, aoa, o.OffAngle, o.RollError, goal, o.Roll, pull, o.PushMode ? "Y" : "N"));
         }
         if (nPull > 0) d.PullHighAoA = sumPull / nPull;
         if (nBack > 0) d.RollBackOverbanked = sumBack / nBack;
+        if (nJit > 0)
+        {
+            d.PitchJitter = sumJit / nJit;
+            d.RollJitter = sumRollJit / nJit;
+            d.GoalJitter = sumGoalJit / nJit;
+        }
         return d;
     }
 

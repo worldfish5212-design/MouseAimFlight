@@ -16,6 +16,7 @@ $src = @(
     (Join-Path $PSScriptRoot 'CalibratedModel.cs'),
     (Join-Path $PSScriptRoot 'F4EModel.cs'),
     (Join-Path $PSScriptRoot 'PB22Model.cs'),
+    (Join-Path $PSScriptRoot 'F16Model.cs'),
     (Join-Path $PSScriptRoot 'F4ETests.cs'),
     (Join-Path $PSScriptRoot 'HeloModel.cs'),
     (Join-Path $root 'plugin\src\Instructor.cs')

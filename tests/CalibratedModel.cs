@@ -26,6 +26,8 @@ internal abstract class CalibratedModel
     public abstract void Step(float pitchStick, float rollStick, float yawStick);
 
     public float QRatio { get { return Speed * Speed / (ApCornerSpeed * ApCornerSpeed); } }
+    /// <summary>s: how fast the flight path follows the nose sideways (the lift's 0.4 s by default).</summary>
+    protected virtual float SideForceTime { get { return 0.4f; } }
     public Vector3 AngularVelocityWorld { get { return Q * new Vector3(-Qr, R, -P); } }
 
     /// <summary>Turns the attitude by the body rates and the flight path toward the nose; gravity bends it down.</summary>
@@ -45,6 +47,13 @@ internal abstract class CalibratedModel
         Vector3 vdir = V.normalized;
         Vector3 perp = nose - vdir * Vector3.Dot(nose, vdir);
         Vector3 lift = perp * (Speed / 0.4f);
+        float tSide = SideForceTime;
+        if (tSide != 0.4f && tSide > 0f)
+        {
+            Vector3 right = Q * Vector3.right;
+            float side = Vector3.Dot(perp, right);
+            lift = (perp - right * side) * (Speed / 0.4f) + right * (side * Speed / tSide);
+        }
         G = lift.magnitude / 9.81f;
         Vector3 accel = lift + new Vector3(0f, -9.81f, 0f);
         Vector3 aPerp = accel - vdir * Vector3.Dot(accel, vdir);

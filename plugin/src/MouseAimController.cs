@@ -73,7 +73,9 @@ namespace MouseAimFlight
         private readonly float[] rollRateHist = new float[12];
         private int histCount;
         private float lastFbwRoll = float.NaN;
-        private float halfSpan;                 // m, measured from the aircraft's meshes when it is spawned
+        private float halfSpan;                 // m, measured from the aircraft's meshes and colliders
+        private int spanTries;
+        private float spanNextTime;
         private float lastBloodPressure = 1f, lastGLimit, lastPilotG;
         private bool lastWasHelo;
         // Third-person camera pose of this frame (placed once, as early as possible in the frame).
@@ -141,8 +143,11 @@ namespace MouseAimFlight
                 rollLearner.Reset();
                 histCount = 0;
                 lastFbwRoll = float.NaN;
-                halfSpan = MeasureHalfSpan(ac);
+                halfSpan = 0f;
+                spanTries = 0;
+                spanNextTime = 0f;
             }
+            UpdateHalfSpan(ac);
             if (!aimInit) InitAim(ac);
 
             CameraStateManager cam = SceneSingleton<CameraStateManager>.i;
@@ -581,24 +586,49 @@ namespace MouseAimFlight
             chaseLayerMaskField = AccessTools.Field(typeof(CameraChaseState), "layerMask");
         }
 
-        /// <summary>Half the wing span: the widest point of the aircraft's meshes, sideways from the cockpit's axis.</summary>
+        /// <summary>
+        /// Half the wing span: the widest point of the aircraft's meshes (plain and skinned) and colliders, sideways
+        /// from the cockpit's axis. Flight records showed 1.2 m for an F-16 and the SAH-46 from plain meshes alone
+        /// (measured right at spawn, or the airframe is skinned), so colliders count too, the measurement is repeated
+        /// while it looks implausibly small next to the aircraft's size, and 0.6 x its radius is the fallback.
+        /// </summary>
+        private void UpdateHalfSpan(Aircraft ac)
+        {
+            float radius = ac.maxRadius;
+            bool plausible = halfSpan > 1f && (radius <= 0f || halfSpan >= 0.3f * radius);
+            if (plausible || spanTries >= 10 || Time.time < spanNextTime) return;
+            halfSpan = MeasureHalfSpan(ac);
+            spanTries++;
+            spanNextTime = Time.time + 2f;
+            plausible = halfSpan > 1f && (radius <= 0f || halfSpan >= 0.3f * radius);
+            if (!plausible && spanTries >= 10 && radius > 1f) halfSpan = 0.6f * radius;
+            if (plausible || spanTries >= 10) Log.LogInfo("Half span of " + (ac.definition != null ? ac.definition.name : "aircraft") + ": " + halfSpan.ToString("0.0", CultureInfo.InvariantCulture) + " m (radius " + radius.ToString("0.0", CultureInfo.InvariantCulture) + " m)");
+        }
+
         private static float MeasureHalfSpan(Aircraft ac)
         {
             float best = 0f;
             try
             {
                 Transform root = ac.cockpit != null ? ac.cockpit.xform : ac.transform;
-                foreach (MeshFilter mf in ac.GetComponentsInChildren<MeshFilter>())
+                foreach (MeshFilter mf in ac.GetComponentsInChildren<MeshFilter>(true))
+                    if (mf != null && mf.sharedMesh != null) best = Mathf.Max(best, SideExtent(root, mf.transform, mf.sharedMesh.bounds));
+                foreach (SkinnedMeshRenderer sr in ac.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                    if (sr != null && sr.sharedMesh != null) best = Mathf.Max(best, SideExtent(root, sr.transform, sr.sharedMesh.bounds));
+                foreach (Collider c in ac.GetComponentsInChildren<Collider>(true))
                 {
-                    if (mf == null || mf.sharedMesh == null) continue;
-                    Bounds b = mf.sharedMesh.bounds;
-                    Transform t = mf.transform;
-                    for (int i = 0; i < 8; i++)
-                    {
-                        Vector3 c = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
-                        float x = Mathf.Abs(root.InverseTransformPoint(t.TransformPoint(c)).x);
-                        if (x > best) best = x;
-                    }
+                    if (c == null || c.isTrigger) continue;
+                    BoxCollider bc = c as BoxCollider;
+                    MeshCollider mc = c as MeshCollider;
+                    SphereCollider sc = c as SphereCollider;
+                    CapsuleCollider cc = c as CapsuleCollider;
+                    Bounds b;
+                    if (bc != null) b = new Bounds(bc.center, bc.size);
+                    else if (mc != null && mc.sharedMesh != null) b = mc.sharedMesh.bounds;
+                    else if (sc != null) b = new Bounds(sc.center, Vector3.one * (2f * sc.radius));
+                    else if (cc != null) b = new Bounds(cc.center, new Vector3(cc.direction == 0 ? cc.height : 2f * cc.radius, cc.direction == 1 ? cc.height : 2f * cc.radius, cc.direction == 2 ? cc.height : 2f * cc.radius));
+                    else continue;
+                    best = Mathf.Max(best, SideExtent(root, c.transform, b));
                 }
             }
             catch (Exception e)
@@ -606,8 +636,20 @@ namespace MouseAimFlight
                 Log.LogWarning("Could not measure the wing span: " + e.Message);
                 return 0f;
             }
-            // sanity: a fighter is ~5-8 m, a transport ~20 m; beyond that a stray mesh got in
+            // sanity: a fighter is ~5-8 m, a transport ~20 m; beyond that a stray part got in
             return best > 1f && best < 40f ? best : 0f;
+        }
+
+        private static float SideExtent(Transform root, Transform t, Bounds b)
+        {
+            float best = 0f;
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 c = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
+                float x = Mathf.Abs(root.InverseTransformPoint(t.TransformPoint(c)).x);
+                if (x > best) best = x;
+            }
+            return best;
         }
 
         private AircraftState BuildState(Aircraft ac, Rigidbody rb, float bloodPressure, bool isHelo)
@@ -656,6 +698,11 @@ namespace MouseAimFlight
                 float remap = viaFbw ? fbw.GetRemapFactor() : 1f;
                 float tight = viaFbw ? ReadFloat(fbwRollTightnessField, fbw, 1f) : 0f;
                 st.RollRateEff = RollLearner.SteadyRatePerStick(rollLearner.A, rollLearner.B, qr, viaFbw, remap, tight, st.RollRatePerStick);
+                if (viaFbw)
+                {
+                    st.FbwRemap = remap;
+                    st.FbwRollTightness = tight;
+                }
             }
             st.HalfSpan = halfSpan;
             st.GForce = Mathf.Abs(lastPilotG);

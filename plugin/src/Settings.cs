@@ -60,12 +60,12 @@ namespace MouseAimFlight
         public static ConfigEntry<int> PredictionSteps;
         public static ConfigEntry<float> AngularAccelWeight;
         public static ConfigEntry<float> RateFilterTime;
-        public static ConfigEntry<float> AimLeadTime;
+        public static ConfigEntry<float> AimLeadTime, AimPersistence;
         public static ConfigEntry<bool> SpeedScheduling;
         public static ConfigEntry<float> PitchGain, YawGain;
         public static ConfigEntry<float> PitchDamping, YawDamping;
-        public static ConfigEntry<float> TurnGain, AimRateFeedForward, MaxTurnG;
-        public static ConfigEntry<float> RollGain, RollAuthority, RollStopMargin, RollLagTime;
+        public static ConfigEntry<float> TurnGain, AimRateFeedForward, MaxTurnG, FineAimAngle, TurnSpeedCap;
+        public static ConfigEntry<float> RollGain, RollAuthority, RollStopMargin, RollLagTime, RollRateTau, PitchLeadFbw, PitchSmoothing;
         public static ConfigEntry<bool> LearnRollAuthority;
         public static ConfigEntry<float> WingtipClearance;
         public static ConfigEntry<bool> SlowRollBankLimit;
@@ -162,6 +162,8 @@ namespace MouseAimFlight
             RateFilterTime = F(c, I, "RateFilterTime", 0.06f, 0f, 0.3f, "对测得的角速度做低通滤波的时间常数（秒），抑制物理抖动和后坐力引起的杆量抖动。");
             AimLeadTime = F(c, I, "AimLeadTime", 0.3f, 0f, 1f,
                 "瞄准前馈（秒）：按你移动鼠标的速度把瞄准点向前外推这么久，跟踪横向移动的目标时不再“追着跑”。0 = 关闭。");
+            AimPersistence = F(c, I, "AimPersistence", 0.5f, 0f, 2f,
+                "瞄准外推和坡度前馈只跟随持续约这么多秒的鼠标移动：稳定跟踪移动目标时不变，短促地拨一下鼠标（0.1–0.3 秒）几乎不再被当成目标在移动，飞机不会因此先冲过头再拉回来。越大越平稳、跟踪起步越慢。0 = 关闭（1.3.3 及以前的行为）。");
             SpeedScheduling = c.Bind(I, "SpeedScheduling", true,
                 "按速度调整增益：超过角速度最佳速度后游戏的滚转变成直接副翼（降低滚转增益防止晃动），电传俯仰是过载指令（高速时提高俯仰增益保持跟手）。");
             PitchGain = F(c, I, "PitchGain", 4f, 0.5f, 15f, "俯仰增益：每弧度偏差给多少杆量（专利 406 步的 ElevatorCoefficient）。");
@@ -173,6 +175,10 @@ namespace MouseAimFlight
             AimRateFeedForward = F(c, I, "AimRateFeedForward", 1f, 0f, 1.5f,
                 "跟踪前馈：把你移动瞄准圈的横向速度直接换算成需要的坡度（跟踪横向移动的目标时不再落后）。快速甩鼠标不算跟踪，只计入最多 10°/s、1.5 g。");
             MaxTurnG = F(c, I, "MaxTurnG", 6f, 2f, 9f, "选择坡度时假定的最大转弯过载（g）。");
+            FineAimAngle = F(c, I, "FineAimAngle", 3f, 0f, 10f,
+                "精确瞄准区（度）：偏差小于此值时，横向修正主要交给方向舵和俯仰，坡度、瞄准前馈和外推随偏差逐渐加入。高速俯冲攻击时小幅修正瞄准点不会让飞机左右摇摆。越大越稳，跟踪横向移动目标越慢。0 = 关闭。");
+            TurnSpeedCap = F(c, I, "TurnSpeedCap", 1.2f, 0f, 3f,
+                "速度上限（角速度最佳速度的倍数）：超过此速度后，偏差和瞄准前馈要求的横向加速度不再随速度增大（高速时同样的偏差不会要求越来越大的坡度）。0 = 不限制。");
             RollGain = F(c, I, "RollGain", 1.8f, 0.2f, 6f,
                 "滚转响应：每弧度滚转误差要求的滚转角速度（1/秒，按角速度最佳速度时的动压计）。实际值随动压缩放：低速时游戏的滚转响应很慢，增益随之降低，避免起飞后左右摇晃。");
             RollAuthority = F(c, I, "RollAuthority", 5f, 0.5f, 30f,
@@ -181,6 +187,11 @@ namespace MouseAimFlight
                 "飞行中根据舵面指令与滚转响应自动估计每架飞机的滚转能力和气动滚转阻尼，据此算出压杆量和提前收杆的时机。阻尼大、电传滚转回路弱的飞机（如 PB-22）滚转很慢，学到后会给足压杆量。");
             RollStopMargin = F(c, I, "RollStopMargin", 0.7f, 0.3f, 1f, "估算刹住滚转时假定可用的滚转能力比例，越小越早收杆。");
             RollLagTime = F(c, I, "RollLagTime", 0.12f, 0f, 0.4f, "从压杆到滚转加速度出现的延迟（秒）。");
+            RollRateTau = F(c, I, "RollRateTau", 0.5f, 0.05f, 1.5f,
+                "高速时（电传的滚转角速度回路随动压减弱、几乎变成直接副翼）按学到的滚转响应计算压杆量，在这么多秒内达到要求的滚转角速度。越大越柔和；太小时高速下滚转、方向舵与偏航互相耦合，机头会左右来回摆。");
+            PitchLeadFbw = F(c, I, "PitchLeadFbw", 0.1f, 0f, 0.5f,
+                "有电传的飞机高速时（从角速度最佳速度起逐渐生效，1.4 倍时完全生效）俯仰只往前预判这么多秒：电传本身就在稳定俯仰角速度，预判过长会叠加过多的俯仰角速度反馈，尾翼会以电传自己的频率来回抖。0 = 旧行为（与 LeadTime 相同）。");
+            PitchSmoothing = F(c, I, "PitchSmoothing", 0.05f, 0f, 0.3f, "有电传的飞机高速时（同上）俯仰杆量的平滑时间（秒），滤掉高频抖动。0 = 不平滑。");
             WingtipClearance = F(c, I, "WingtipClearance", 1.5f, 0f, 10f,
                 "贴地时下侧翼尖至少保留的离地高度（米）：按翼展算出此高度下的最大坡度，离地越高允许越大，高过半翼展后不再限制。0 = 不限制。");
             SlowRollBankLimit = c.Bind(I, "SlowRollBankLimit", true,
@@ -280,6 +291,7 @@ namespace MouseAimFlight
             p.AngularAccelWeight = AngularAccelWeight.Value;
             p.RateFilterTime = RateFilterTime.Value;
             p.AimLeadTime = AimLeadTime.Value;
+            p.AimPersistence = AimPersistence.Value;
             p.SpeedScheduling = SpeedScheduling.Value;
             p.PitchGain = PitchGain.Value;
             p.YawGain = YawGain.Value;
@@ -288,10 +300,15 @@ namespace MouseAimFlight
             p.TurnGain = TurnGain.Value;
             p.AimRateFeedForward = AimRateFeedForward.Value;
             p.MaxTurnG = MaxTurnG.Value;
+            p.FineAimAngle = FineAimAngle.Value;
+            p.TurnSpeedCap = TurnSpeedCap.Value;
             p.RollGain = RollGain.Value;
             p.RollAuthority = RollAuthority.Value;
             p.RollStopMargin = RollStopMargin.Value;
             p.RollLagTime = RollLagTime.Value;
+            p.RollRateTau = RollRateTau.Value;
+            p.PitchLeadFbw = PitchLeadFbw.Value;
+            p.PitchSmoothing = PitchSmoothing.Value;
             p.WingtipClearance = WingtipClearance.Value;
             p.SlowRollBankLimit = SlowRollBankLimit.Value;
             p.BankStartAngle = BankStartAngle.Value;
