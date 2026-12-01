@@ -24,6 +24,9 @@ internal static class F4ETests
         public float GLimit;            // blackout protection limit handed to the instructor (0 = none)
         public bool NoSpan;             // hide the wing span (no wing-tip bank limit)
         public float WindowFrom = -1f, WindowTo = -1f; // seconds (relative) for the altitude-loss / bank metrics
+        public Func<float, float> ManualPitch;  // the player's own pitch stick over time (game convention, 0 = hands off)
+        public bool RecordedStick;      // FlyRecorded: the player's pitch stick as recorded (stockPitch)
+        public bool Blackout;           // run the game's blood-pressure model and hand the instructor its g limit
     }
 
     public static readonly FlyOptions Default = new FlyOptions();
@@ -33,6 +36,24 @@ internal static class F4ETests
     {
         Vector3 vb = Quaternion.Inverse(m.Q) * m.V;
         return vb.sqrMagnitude > 1f ? Mathf.Atan2(vb.x, vb.z) * Mathf.Rad2Deg : 0f;
+    }
+
+    /// <summary>Angle of attack of a model, deg.</summary>
+    public static float AoADeg(CalibratedModel m)
+    {
+        Vector3 vb = Quaternion.Inverse(m.Q) * m.V;
+        return vb.sqrMagnitude > 1f ? Mathf.Atan2(-vb.y, vb.z) * Mathf.Rad2Deg : 0f;
+    }
+
+    /// <summary>Where the aim is from the nose, deg: x to the right along the horizon, y up (level frame).</summary>
+    public static Vector2 LevelError(Quaternion q, Vector3 aim)
+    {
+        Vector3 f = q * Vector3.forward;
+        Vector3 right = Vector3.Cross(Vector3.up, f);
+        if (right.sqrMagnitude < 1e-6f) return Vector2.zero;
+        right = right.normalized;
+        Vector3 upL = Vector3.Cross(f, right);
+        return new Vector2(Mathf.Atan2(Vector3.Dot(aim, right), Vector3.Dot(aim, f)), Mathf.Atan2(Vector3.Dot(aim, upL), Vector3.Dot(aim, f))) * Mathf.Rad2Deg;
     }
 
     /// <summary>Feeds the recorded stick through a model and compares roll rate and fly-by-wire output.</summary>
@@ -109,6 +130,11 @@ internal static class F4ETests
         public float PitchRateRms, RollStickJitter, RollSurfaceJitter, StabJitter, MaxPitchRate;
         public int PitchReversals;
         public float LearnedA, LearnedB, RollEff;
+        // agile-fighter runs: angle of attack and sideslip extremes, total roll travel (deg), roll-rate reversals past
+        // +-30 deg/s, pitch-stick reversals past +-0.2, time (s) from which the nose stays within 3 deg of the aim,
+        // lowest blood pressure with the blackout model on, g wobble (largest drop from a running maximum once pulling)
+        public float MaxAoA, MinAoA, MaxSlip, RollTravel, SettleTime = -1f, MinBlood = 1f, GDip, MaxElevRate, MinPullCap = 1f;
+        public int RollRateReversals, PitchStickReversals;
     }
 
     private static float Bank(Quaternion q)
@@ -142,6 +168,7 @@ internal static class F4ETests
         s.HalfSpan = opt.NoSpan ? 0f : m.HalfSpan;
         s.GForce = m.G;
         s.GLimit = opt.GLimit;
+        s.PitchRatePerStick = m.PitchRatePerStick;
         if (opt.Old120)
         {
             s.RollAuthority = opt.OldAuthority;
@@ -179,6 +206,88 @@ internal static class F4ETests
         }
     }
 
+    /// <summary>
+    /// What MouseAimController does around the instructor: the player's own pitch input takes the axis over
+    /// (ManualOverrideDeadzone 0.15, full authority 0.25 later), and the game's blackout model (GLOC.SimulateGLOC:
+    /// blood pressure changes at 0.28 - 0.04 g per second) gives the g the pilot may pull.
+    /// </summary>
+    private sealed class Pilot
+    {
+        private float blood = 1f;
+        private const float Deadzone = 0.15f;
+        public float Recorded = float.NaN;      // the recorded stock pitch stick of this step
+
+        public float Before(ref AircraftState s, CalibratedModel m, FlyOptions opt, float t)
+        {
+            if (opt.Blackout)
+            {
+                blood = Mathf.Clamp(blood + (0.28f - 0.04f * Mathf.Abs(m.G)) * CalibratedModel.Dt, 0f, 1f);
+                s.GLimit = blood >= 0.9f ? 0f : Mathf.Lerp(5.5f, 8.5f, Mathf.InverseLerp(0.55f, 0.9f, blood));
+            }
+            float manual = opt.ManualPitch != null ? opt.ManualPitch(t) : (opt.RecordedStick && !float.IsNaN(Recorded) ? Recorded : 0f);
+            if (Mathf.Abs(manual) > Deadzone)
+            {
+                s.ManualPitch = manual;
+                s.ManualPitchWeight = Mathf.Clamp01((Mathf.Abs(manual) - Deadzone) / 0.25f);
+            }
+            return manual;
+        }
+
+        public void After(ref InstructorOutput o, float manual, Result r)
+        {
+            r.MinBlood = Mathf.Min(r.MinBlood, blood);
+            if (Mathf.Abs(manual) <= Deadzone) return;
+            float w = Mathf.Clamp01((Mathf.Abs(manual) - Deadzone) / 0.25f);
+            o.Pitch = Mathf.Clamp(Mathf.Lerp(o.Pitch, manual, w), -1f, 1f);
+        }
+    }
+
+    /// <summary>The measures of the agile-fighter runs (Result.MaxAoA and following).</summary>
+    private sealed class Extra
+    {
+        private float prevP, prevStick, gMax, lastOff, prevElev;
+        private bool hasElev;
+
+        public void After(CalibratedModel m, InstructorOutput o, Vector3 aim, float t, Result r)
+        {
+            Vector3 vb = Quaternion.Inverse(m.Q) * m.V;
+            float aoa = Mathf.Atan2(-vb.y, vb.z) * Mathf.Rad2Deg, slip = Mathf.Atan2(vb.x, vb.z) * Mathf.Rad2Deg;
+            r.MaxAoA = Mathf.Max(r.MaxAoA, aoa);
+            r.MinAoA = Mathf.Min(r.MinAoA, aoa);
+            r.MaxSlip = Mathf.Max(r.MaxSlip, Mathf.Abs(slip));
+            r.MaxPitchRate = Mathf.Max(r.MaxPitchRate, Mathf.Abs(m.Qr) * Mathf.Rad2Deg);
+            float pd = m.P * Mathf.Rad2Deg;
+            r.RollTravel += Mathf.Abs(pd) * CalibratedModel.Dt;
+            if (Mathf.Abs(pd) > 30f)
+            {
+                float sg = Mathf.Sign(pd);
+                if (prevP != 0f && sg != prevP) r.RollRateReversals++;
+                prevP = sg;
+            }
+            if (Mathf.Abs(o.Pitch) > 0.2f)
+            {
+                float sg = Mathf.Sign(o.Pitch);
+                if (prevStick != 0f && sg != prevStick) r.PitchStickReversals++;
+                prevStick = sg;
+            }
+            if (Vector3.Angle(m.Q * Vector3.forward, aim) > 3f) lastOff = t + CalibratedModel.Dt;
+            r.SettleTime = lastOff;
+            if (m.G > 3f)
+            {
+                gMax = Mathf.Max(gMax, m.G);
+                r.GDip = Mathf.Max(r.GDip, gMax - m.G);
+            }
+            r.MinPullCap = Mathf.Min(r.MinPullCap, o.PullLimit);
+            AgileModel am = m as AgileModel;
+            if (am != null)
+            {
+                if (hasElev) r.MaxElevRate = Mathf.Max(r.MaxElevRate, Mathf.Abs(am.LastElevator - prevElev) / CalibratedModel.Dt);
+                prevElev = am.LastElevator;
+                hasElev = true;
+            }
+        }
+    }
+
     /// <summary>The current instructor flying the F-4E model.</summary>
     public static Result Fly(string name, float speed, float alt0, float climbDeg, Func<float, Vector3> aimAt, float duration, InstructorParams prm, bool ground)
     {
@@ -196,16 +305,23 @@ internal static class F4ETests
         Result r = new Result();
         r.Name = name;
         float prevRoll = 0f, prevYawRate = 0f, sumH = 0f; int nH = 0;
+        Pilot pilot = new Pilot();
+        Extra extra = new Extra();
         for (float t = 0f; t < duration; t += CalibratedModel.Dt)
         {
             Vector3 aim = aimAt(t);
             AircraftState s = State(m, ground, feed != null ? feed.L : null, opt);
+            float manual = pilot.Before(ref s, m, opt, t);
             InstructorOutput o = ins.Step(s, aim, prm, CalibratedModel.Dt);
+            pilot.After(ref o, manual, r);
             if (name == TraceName && ((int)(t / CalibratedModel.Dt)) % 6 == 0)
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "  t {0,5:0.00} alt {1,6:0.0} | off {2,5:0.0} rollErr {3,6:0.0} | bank {4,6:0.0} p {5,6:0.0} pCmd {6,6:0.0} stick {7,5:0.00} pitch {8,5:0.00} G {9,4:0.0} cap {10:0.00} yield {11}",
-                    t, m.Alt, o.OffAngle, o.RollError, Bank(m.Q), m.P * Mathf.Rad2Deg, o.RollRateCmd, o.Roll, o.Pitch, m.G, o.PullLimit, o.GroundYield ? "Y" : "N"));
+                    "  t {0,5:0.00} alt {1,6:0.0} | off {2,5:0.0} rollErr {3,6:0.0} | bank {4,6:0.0} p {5,6:0.0} pCmd {6,6:0.0} stick {7,5:0.00} pitch {8,5:0.00} G {9,4:0.0} cap {10:0.00} yield {11} | nose {12,5:0.0} aoa {13,5:0.0} q {14,5:0.0} slip {15,5:0.0} aoaCap {16,5:0.00} hold {17:0.0} | aim right {19,5:0.0} up {20,5:0.0} r {21,5:0.0} yaw {22,5:0.00}{18}",
+                    t, m.Alt, o.OffAngle, o.RollError, Bank(m.Q), m.P * Mathf.Rad2Deg, o.RollRateCmd, o.Roll, o.Pitch, m.G, o.PullLimit, o.GroundYield ? "Y" : "N",
+                    Mathf.Asin(Mathf.Clamp((m.Q * Vector3.forward).y, -1f, 1f)) * Mathf.Rad2Deg, AoADeg(m), m.Qr * Mathf.Rad2Deg, SlipDeg(m), o.PitchCap, o.RollHold, o.PushMode ? " P" : "",
+                    LevelError(m.Q, aim).x, LevelError(m.Q, aim).y, m.R * Mathf.Rad2Deg, o.Yaw));
             m.Step(o.Pitch, o.Roll, o.Yaw);
+            extra.After(m, o, aim, t, r);
             if (feed != null && opt.Learn) feed.After(m, ground);
             float off = Vector3.Angle(m.Q * Vector3.forward, aim);
             if (r.T3 < 0f && off < 3f) r.T3 = t;
@@ -261,6 +377,7 @@ internal static class F4ETests
         Func<string, int> ix = c => Array.IndexOf(cols, c);
         int T = ix("t"), SPD = ix("speed"), ALT = ix("radarAlt"), AZ = ix("aimAz"), EL = ix("aimEl");
         int PA = ix("pitchAngle"), HD = ix("heading"), BK = ix("bank"), RR = ix("rollRate"), PR = ix("pitchRate"), YR = ix("yawRate");
+        int SP = ix("stockPitch"), AOA = ix("aoa"), SL = ix("slip");
         List<float[]> rows = new List<float[]>();
         float t0 = float.NaN;
         foreach (string l in lines.Skip(1))
@@ -279,7 +396,10 @@ internal static class F4ETests
         m.Qr = first[PR] * Mathf.Deg2Rad;
         m.R = first[YR] * Mathf.Deg2Rad;
         m.V = (m.Q * Vector3.forward) * first[SPD];
+        if (m is AgileModel && AOA >= 0 && SL >= 0)   // a model with a lift curve starts at the recorded angle of attack
+            m.V = m.Q * (new Vector3(Mathf.Tan(first[SL] * Mathf.Deg2Rad), -Mathf.Tan(first[AOA] * Mathf.Deg2Rad), 1f).normalized * first[SPD]);
         m.Alt = first[ALT];
+        m.SetAltitudeForAir(first[ALT]);
         Instructor ins = new Instructor();
         LearnerFeed feed = opt.Learn || opt.Preset ? new LearnerFeed() : null;
         if (opt.Preset) PresetLearner(feed.L, opt.PresetA, opt.PresetB);
@@ -289,24 +409,32 @@ internal static class F4ETests
         float sumQ2 = 0f, prevQSign = 0f, sumRollJit = 0f, sumSurfJit = 0f, sumStabJit = 0f, sumPitchJit = 0f;
         float prevRollOut = 0f, prevAil = 0f, prevStab = 0f, prevPitchOut = 0f;
         int step = 0, nP = 0;
+        Pilot pilot = new Pilot();
+        Extra extra = new Extra();
         foreach (float[] r in rows)
         {
             float trel = r[T] - t0;
             m.Speed = r[SPD];
+            m.SetAltitudeForAir(r[ALT]);
             Vector3 aim = Dir(r[AZ], r[EL]);
             AircraftState s = State(m, ground, feed != null ? feed.L : null, opt);
+            pilot.Recorded = SP >= 0 ? r[SP] : float.NaN;
+            float manual = pilot.Before(ref s, m, opt, trel - from);
             InstructorOutput o = ins.Step(s, aim, prm, CalibratedModel.Dt);
+            pilot.After(ref o, manual, res);
             if (name == TraceName && (step++ % TraceStride) == 0)
             {
                 Vector3 dc = Quaternion.Inverse(m.Q) * aim;
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "  t {0,5:0.00} spd {1,4:0} alt {2,5:0} | aim body x {3,6:0.0} y {4,6:0.0} deg | off {5,5:0.0} rollErr {6,6:0.0} | bank {7,6:0.0} pitch {8,5:0.0} p {9,6:0.0} pCmd {10,6:0.0} stick {11,5:0.00} pull {12,5:0.00} G {13,4:0.0} eff {14:0.00} | r {15,6:0.0} rud {16,5:0.00} slip {17,5:0.00}",
+                    "  t {0,5:0.00} spd {1,4:0} alt {2,5:0} | aim body x {3,6:0.0} y {4,6:0.0} deg | off {5,5:0.0} rollErr {6,6:0.0} | bank {7,6:0.0} pitch {8,5:0.0} p {9,6:0.0} pCmd {10,6:0.0} stick {11,5:0.00} pull {12,5:0.00} G {13,4:0.0} eff {14:0.00} | r {15,6:0.0} rud {16,5:0.00} slip {17,5:0.00} | aoa {18,5:0.0} q {19,6:0.0} cap {20,5:0.00} hold {21:0.0}{22}",
                     trel, m.Speed, m.Alt, Mathf.Atan2(dc.x, dc.z) * Mathf.Rad2Deg, Mathf.Atan2(dc.y, dc.z) * Mathf.Rad2Deg,
                     o.OffAngle, o.RollError, Bank(m.Q), Mathf.Asin(Mathf.Clamp((m.Q * Vector3.forward).y, -1f, 1f)) * Mathf.Rad2Deg,
                     m.P * Mathf.Rad2Deg, o.RollRateCmd, o.Roll, -o.Pitch, m.G, s.RollRateEff,
-                    m.R * Mathf.Rad2Deg, o.Yaw, SlipDeg(m)));
+                    m.R * Mathf.Rad2Deg, o.Yaw, SlipDeg(m),
+                    AoADeg(m), m.Qr * Mathf.Rad2Deg, o.PitchCap, o.RollHold, o.PushMode ? " P" : ""));
             }
             m.Step(o.Pitch, o.Roll, o.Yaw);
+            extra.After(m, o, aim, trel - from, res);
             if (feed != null && opt.Learn) feed.After(m, ground);
             float bank = Mathf.Abs(Bank(m.Q));
             res.MaxBank = Mathf.Max(res.MaxBank, bank);

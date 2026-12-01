@@ -31,6 +31,7 @@ internal static class InstructorSim
         public Vector3 RateB;        // x nose-down, y nose-right, z roll-left (rad/s)
         public Vector3 V;
         public float Alt = 3000f;
+        public float G = 1f;         // load factor of the last step
     }
 
     private sealed class Result
@@ -75,6 +76,7 @@ internal static class InstructorSim
         Vector3 vdir = p.V.normalized;
         Vector3 perp = nose - vdir * Vector3.Dot(nose, vdir);
         Vector3 accel = perp * (m.Speed / 0.4f) + new Vector3(0f, -9.81f, 0f);
+        p.G = perp.magnitude * (m.Speed / 0.4f) / 9.81f;
         Vector3 aPerp = accel - vdir * Vector3.Dot(accel, vdir);
         p.V = (p.V + aPerp * dt).normalized * m.Speed;
         p.Alt += p.V.y * dt;
@@ -123,6 +125,8 @@ internal static class InstructorSim
             s.FlyByWire = true;
             s.FbwActive = true;
             s.RollRatePerStick = m.MaxRoll;
+            s.GForce = p.G;
+            s.PitchRatePerStick = m.GLimit * 9.81f / Mathf.Max(m.Speed, m.Corner * 0.75f);
             InstructorOutput o = ins.Step(s, aim, prm, dt);
             if (o.PushMode) r.UsedPush = true;
             r.MaxUrgency = Mathf.Max(r.MaxUrgency, o.GroundUrgency);
@@ -206,6 +210,7 @@ internal static class InstructorSim
             return 0;
         }
         InstructorParams prm = new InstructorParams();
+        if (args.Contains("legacy134")) prm.Legacy134 = true;   // the whole suite on the 1.3.4 law, for comparison
 
         Console.WriteLine("Sign checks (first step, level flight heading +z):");
         InstructorOutput a = FirstStep(Quaternion.identity, Dir(90f, 0f), prm);
@@ -322,6 +327,7 @@ internal static class InstructorSim
         F4ESection(prm);
         PB22Section(prm);
         F16Section(prm);
+        AgileSection(prm);
         HeloSection();
 
         Console.WriteLine();
@@ -858,6 +864,228 @@ internal static class InstructorSim
         Expect(taxi.YawReversals <= 2 && taxi.HeadingErrRms < 2f,
             "taxi: heading settles without sawing (" + taxi.YawReversals + " yaw-rate reversals, heading error rms " + taxi.HeadingErrRms.ToString("0.00") + " deg after 2 s)");
         Expect(by["take-off roll 60 m/s, aim 2 left"].YawReversals <= 2, "take-off roll: no nose sawing (" + by["take-off roll 60 m/s, aim 2 left"].YawReversals + " reversals)");
+    }
+
+    private static AgileModel Fs20(float speed, float alt)
+    {
+        AgileModel m = new AgileModel(speed, false);
+        m.Rho = AgileModel.Density(alt);
+        return m;
+    }
+
+    /// <summary>
+    /// A KR-67-like fast roller (9.4 g at 237 m/s near the ground, 280 deg/s of roll per unit stick). With fcs its roll
+    /// and yaw go straight to the surfaces and the pitch follows the stick with half a second of lag - as recorded on
+    /// a KR-67 whose controls another mod's flight-control system owns (flight_20261201_181112.csv).
+    /// </summary>
+    private static AgileModel Kr67(float speed, float alt, bool fcs)
+    {
+        AgileModel m = new AgileModel(speed, false);
+        m.FbwCorner = 160f; m.MaxRollAngVel = 10f; m.RollTightness = 0.2f; m.PFactor = 6f; m.DFactor = 1.5f; m.IFactor = 0f;
+        m.AlphaLimiter = 27f; m.AlphaStrength = 0.05f; m.RollA = 12.9f; m.RollB = 4f;
+        m.LiftSlope = 0.036f; m.LiftZero = 0.8f; m.LiftKnee = 20f; m.LiftTop = 27f; m.Span = 5.7f;
+        if (fcs) { m.DirectRollYaw = true; m.PitchStickLag = 0.5f; }
+        m.Rho = AgileModel.Density(alt);
+        return m;
+    }
+
+    /// <summary>
+    /// Agile fly-by-wire fighters at altitude (FS-20, KR-67, FS-12, ...: the records of 2026-12-01, 1.3.4): hard turns
+    /// rocking and departing, the tail flapping at the angle-of-attack limit, a pull-down ending upside down and
+    /// rocking, and the keyboard pull that sent the aircraft barrel-rolling. Closed loop on the model fitted to the
+    /// FS-20 records (AgileModel.cs), the pilot's recorded aim and keyboard first, then scripted cases.
+    /// </summary>
+    private static void AgileSection(InstructorParams prm)
+    {
+        Console.WriteLine();
+        Console.WriteLine("Agile fighters at altitude, model fitted to the FS-20 records of 2026-12-01 (1.3.4 against the current law):");
+        string dir = System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(typeof(InstructorSim).Assembly.Location), "..", "data"));
+        InstructorParams now = Clone(prm), old = Clone(prm);
+        now.AoALimit = 25f;                 // the FS-20's own alpha limit, as the mod reads it from the fly-by-wire
+        old.AoALimit = 25f;
+        old.Legacy134 = true;
+        System.Globalization.CultureInfo ci = System.Globalization.CultureInfo.InvariantCulture;
+        string head = string.Format("  {0,-46} {1,6} {2,5} {3,6} {4,5} {5,5} {6,6} {7,6} {8,6} {9,6} {10,7}",
+            "case", "settle", "rRev", "rTrav", "pRev", "qMax", "aoaMx", "aoaMn", "slipMx", "finOff", "altLoss");
+        Func<F4ETests.Result, float, string> row = (r, alt0) => string.Format(ci, "  {0,-46} {1,6:0.0} {2,5} {3,6:0} {4,5} {5,5:0} {6,6:0.0} {7,6:0.0} {8,6:0.0} {9,6:0.0} {10,7:0}",
+            r.Name, r.SettleTime, r.RollRateReversals, r.RollTravel, r.PitchStickReversals, r.MaxPitchRate, r.MaxAoA, r.MinAoA, r.MaxSlip, r.FinalOff, alt0 - r.MinAlt);
+
+        // 1. The recorded aim (and the recorded keyboard), flown again by both laws.
+        string c3 = System.IO.Path.Combine(dir, "flight_20261201_182321.csv"), c4 = System.IO.Path.Combine(dir, "flight_20261201_182443.csv"), c5 = System.IO.Path.Combine(dir, "flight_20261201_183643.csv");
+        if (System.IO.File.Exists(c3) && System.IO.File.Exists(c4) && System.IO.File.Exists(c5))
+        {
+            Func<float, bool, CalibratedModel> make = (v, g) => new AgileModel(v, g);
+            Func<bool, F4ETests.FlyOptions> opt = stick =>
+            {
+                F4ETests.FlyOptions o = new F4ETests.FlyOptions();
+                o.Preset = true; o.PresetA = 7.2f; o.PresetB = 0.4f;    // what the mod had learned in those flights
+                o.RecordedStick = stick;
+                o.WindowFrom = 0f; o.WindowTo = 999f;
+                return o;
+            };
+            object[][] cases = {
+                new object[] { "pull-down into a dive (182321)", c3, 0.5f, 13f, false },
+                new object[] { "hard turn and roll-out (182443)", c4, 7.5f, 20.4f, false },
+                new object[] { "slicing turn at the alpha limit (183643)", c5, 29.5f, 47.5f, false },
+                new object[] { "turn, keyboard pull, release (182443)", c4, 33f, 49.9f, true },
+                new object[] { "keyboard pull held through the aim (183643)", c5, 18.5f, 29.8f, true },
+            };
+            F4ETests.Result[] ro = new F4ETests.Result[cases.Length], rn = new F4ETests.Result[cases.Length];
+            Console.WriteLine(head);
+            for (int i = 0; i < cases.Length; i++)
+            {
+                object[] x = cases[i];
+                ro[i] = F4ETests.FlyRecorded("1.3.4: " + (string)x[0], (string)x[1], (float)x[2], (float)x[3], old, false, make, opt((bool)x[4]));
+                rn[i] = F4ETests.FlyRecorded((string)x[0], (string)x[1], (float)x[2], (float)x[3], now, false, make, opt((bool)x[4]));
+                ro[i].MinAlt = -ro[i].AltLoss; rn[i].MinAlt = -rn[i].AltLoss;
+                Console.WriteLine(row(ro[i], 0f));
+                Console.WriteLine(row(rn[i], 0f));
+            }
+            Expect(ro[2].PitchStickReversals >= 8 && ro[2].MaxPitchRate > 60f && ro[2].MaxAoA > 35f && ro[2].MinAoA < -10f,
+                "model check: with the 1.3.4 law the model porpoises at the alpha limit as the FS-20 did (" + ro[2].PitchStickReversals + " pitch-stick reversals, pitch rate up to " +
+                ro[2].MaxPitchRate.ToString("0") + " deg/s, angle of attack " + ro[2].MinAoA.ToString("0") + " to " + ro[2].MaxAoA.ToString("0") + " deg; recorded: +-83 deg/s, -22 to +36 deg)");
+            Expect(rn[2].PitchStickReversals <= 1 && rn[2].MaxPitchRate < 35f && rn[2].MaxAoA < 26f && rn[2].MinAoA > -3f && rn[2].AltLoss < ro[2].AltLoss - 300f,
+                "slicing turn at the alpha limit: the limit is held, no porpoising (" + ro[2].PitchStickReversals + " -> " + rn[2].PitchStickReversals + " pitch-stick reversals, pitch rate max " +
+                ro[2].MaxPitchRate.ToString("0") + " -> " + rn[2].MaxPitchRate.ToString("0") + " deg/s, angle of attack at most " + rn[2].MaxAoA.ToString("0.0") + " deg, height lost " +
+                ro[2].AltLoss.ToString("0") + " -> " + rn[2].AltLoss.ToString("0") + " m)");
+            Expect(ro[0].RollRateReversals >= 3 && ro[0].SettleTime > 8f && rn[0].RollRateReversals <= 1 && rn[0].SettleTime < 6.5f && rn[0].RollTravel < 0.6f * ro[0].RollTravel,
+                "pull-down into a dive: one roll in, one roll out, no rocking upside down (on the aim after " + ro[0].SettleTime.ToString("0.0") + " -> " + rn[0].SettleTime.ToString("0.0") +
+                " s, roll-rate reversals " + ro[0].RollRateReversals + " -> " + rn[0].RollRateReversals + ", " + ro[0].RollTravel.ToString("0") + " -> " + rn[0].RollTravel.ToString("0") + " deg rolled in all)");
+            Expect(ro[1].RollRateReversals >= 4 && rn[1].RollRateReversals <= 1,
+                "hard turn and roll-out: the wings no longer rock at the end of the turn (roll-rate reversals " + ro[1].RollRateReversals + " -> " + rn[1].RollRateReversals + ")");
+            Expect(ro[3].MaxSlip > 25f && rn[3].MaxSlip < 10f && rn[3].MaxPitchRate < 40f && rn[3].RollRateReversals <= 1,
+                "keyboard pull to 39 deg of angle of attack, then released: no departure (sideslip up to " + ro[3].MaxSlip.ToString("0") + " -> " + rn[3].MaxSlip.ToString("0") +
+                " deg, pitch rate max " + ro[3].MaxPitchRate.ToString("0") + " -> " + rn[3].MaxPitchRate.ToString("0") + " deg/s)");
+            Expect(rn[4].RollTravel < 0.6f * ro[4].RollTravel && rn[4].MaxSlip < 10f,
+                "keyboard pull held through the aim: the bank is kept (" + ro[4].RollTravel.ToString("0") + " -> " + rn[4].RollTravel.ToString("0") + " deg rolled in all, sideslip up to " +
+                ro[4].MaxSlip.ToString("0") + " -> " + rn[4].MaxSlip.ToString("0") + " deg)");
+        }
+        else Console.WriteLine("  (FS-20 flight records not found, recorded cases skipped)");
+
+        // 2. Scripted: the aim jumps at 0.5 s. FS-20 fit in thin air and at low level, the KR-67-like fast roller.
+        Func<float, float, Func<float, Vector3>> step = (az, el) => (t => F4ETests.Dir(t < 0.5f ? 0f : az, t < 0.5f ? 0f : el));
+        Func<AgileModel, F4ETests.FlyOptions> learned = m =>
+        {
+            F4ETests.FlyOptions o = new F4ETests.FlyOptions();
+            o.Preset = true; o.PresetA = m.RollA; o.PresetB = m.RollB;
+            return o;
+        };
+        const float Alt0 = 14000f;   // the height handed to the ground guard: out of its way
+        Func<string, Func<AgileModel>, Func<float, Vector3>, float, InstructorParams, F4ETests.Result> fly = (name, mk, aim, limit, p) =>
+        {
+            AgileModel m = mk();
+            InstructorParams q = Clone(p);
+            q.AoALimit = limit;
+            return F4ETests.Fly(name, m, Alt0, 0f, aim, 14f, q, false, learned(m));
+        };
+        Console.WriteLine(head);
+        // pull-down: aim 45 deg below the nose
+        object[][] dives = {
+            new object[] { "FS-20 250 m/s, 9 km: aim 45 down", (Func<AgileModel>)(() => Fs20(250f, 9300f)), 25f },
+            new object[] { "FS-20 440 m/s, 15 km: aim 45 down", (Func<AgileModel>)(() => Fs20(440f, 15000f)), 25f },
+            new object[] { "fast roller 240 m/s, 1 km: aim 45 down", (Func<AgileModel>)(() => Kr67(240f, 1000f, false)), 27f },
+            new object[] { "fast roller, own flight controls: aim 45 down", (Func<AgileModel>)(() => Kr67(240f, 1000f, true)), 27f },
+        };
+        bool divesOk = true; string diveText = "";
+        foreach (object[] x in dives)
+        {
+            F4ETests.Result a = fly("1.3.4: " + (string)x[0], (Func<AgileModel>)x[1], step(0f, -45f), (float)x[2], old);
+            F4ETests.Result b = fly((string)x[0], (Func<AgileModel>)x[1], step(0f, -45f), (float)x[2], now);
+            Console.WriteLine(row(a, Alt0)); Console.WriteLine(row(b, Alt0));
+            divesOk &= b.RollRateReversals <= 1 && b.RollTravel < 400f && b.SettleTime <= a.SettleTime + 0.2f && b.FinalOff < 1.5f && b.MaxSlip < 8f;
+            diveText += (diveText.Length > 0 ? "; " : "") + a.SettleTime.ToString("0.0") + " -> " + b.SettleTime.ToString("0.0") + " s, " + a.RollTravel.ToString("0") + " -> " + b.RollTravel.ToString("0") + " deg";
+        }
+        Expect(divesOk, "aim pulled 45 deg below the nose: half roll, pull, half roll back - at most one roll-rate reversal, under 400 deg rolled, no slower than 1.3.4 (on the aim / rolled in all: " + diveText + ")");
+
+        // hard turns where the aircraft sits at its alpha limit
+        F4ETests.Result t90o = fly("1.3.4: FS-20 250 m/s, 9 km: aim 90 right", () => Fs20(250f, 9300f), step(90f, 0f), 25f, old);
+        F4ETests.Result t90 = fly("FS-20 250 m/s, 9 km: aim 90 right", () => Fs20(250f, 9300f), step(90f, 0f), 25f, now);
+        F4ETests.Result t90lo = fly("1.3.4: FS-20 150 m/s, 5 km: aim 90 right", () => Fs20(150f, 5000f), step(90f, 0f), 25f, old);
+        F4ETests.Result t90l = fly("FS-20 150 m/s, 5 km: aim 90 right", () => Fs20(150f, 5000f), step(90f, 0f), 25f, now);
+        Func<float, Vector3> track12 = t => F4ETests.Dir(t < 0.5f ? 0f : 12f * (t - 0.5f), 0f);
+        F4ETests.Result tro = fly("1.3.4: FS-20 250 m/s, 9 km: aim moving 12 deg/s", () => Fs20(250f, 9300f), track12, 25f, old);
+        F4ETests.Result trn = fly("FS-20 250 m/s, 9 km: aim moving 12 deg/s", () => Fs20(250f, 9300f), track12, 25f, now);
+        foreach (F4ETests.Result r in new[] { t90o, t90, t90lo, t90l, tro, trn }) Console.WriteLine(row(r, Alt0));
+        Expect(t90o.PitchStickReversals >= 8 && t90o.FinalOff > 10f && t90.PitchStickReversals == 0 && t90.FinalOff < 3f && t90.MaxAoA < 26f && t90.MaxSlip < 8f && t90.RollRateReversals <= 1,
+            "90 deg turn in thin air (the aircraft sits on its alpha limit): 1.3.4 never gets there (" + t90o.PitchStickReversals + " pitch-stick reversals, sideslip " + t90o.MaxSlip.ToString("0") +
+            " deg, still " + t90o.FinalOff.ToString("0") + " deg off after 13.5 s), now on the aim after " + t90.SettleTime.ToString("0.0") + " s with the angle of attack held at " + t90.MaxAoA.ToString("0.0") + " deg");
+        Expect(t90lo.PitchStickReversals >= 6 && t90l.PitchStickReversals == 0 && t90l.FinalOff < 3f && t90l.MaxAoA < 26f,
+            "the same at 150 m/s, below the fly-by-wire's corner speed (" + t90lo.PitchStickReversals + " -> " + t90l.PitchStickReversals + " pitch-stick reversals, on the aim after " + t90l.SettleTime.ToString("0.0") + " s)");
+        // (Aircraft without a rate-command fly-by-wire keep the old limiter bands, see Instructor.cs; no model of one here.)
+        Expect(tro.PitchStickReversals >= 5 && trn.PitchStickReversals == 0 && trn.MaxPitchRate < 20f && trn.MaxAoA < 26f,
+            "following an aim that moves faster than the aircraft can turn: steady at the limit (" + tro.PitchStickReversals + " -> " + trn.PitchStickReversals +
+            " pitch-stick reversals, pitch rate max " + tro.MaxPitchRate.ToString("0") + " -> " + trn.MaxPitchRate.ToString("0") + " deg/s)");
+
+        // a small turn onto an aim below (rolling in on a ground target)
+        bool smallOk = true; string smallText = "";
+        object[][] smalls = {
+            new object[] { "FS-20 250 m/s, 9 km: aim 20 right, 10 down", (Func<AgileModel>)(() => Fs20(250f, 9300f)), 25f },
+            new object[] { "FS-20 250 m/s, 1 km: aim 20 right, 10 down", (Func<AgileModel>)(() => Fs20(250f, 1000f)), 25f },
+            new object[] { "fast roller 240 m/s, 1 km: aim 20 right, 10 down", (Func<AgileModel>)(() => Kr67(240f, 1000f, false)), 27f },
+            new object[] { "fast roller, own flight controls: 20 right, 10 down", (Func<AgileModel>)(() => Kr67(240f, 1000f, true)), 27f },
+            new object[] { "fast roller 240 m/s, 1 km: aim 60 right, 30 down", (Func<AgileModel>)(() => Kr67(240f, 1000f, false)), 27f },
+        };
+        foreach (object[] x in smalls)
+        {
+            bool big = ((string)x[0]).Contains("60 right");
+            Func<float, Vector3> aim = big ? step(60f, -30f) : step(20f, -10f);
+            F4ETests.Result a = fly("1.3.4: " + (string)x[0], (Func<AgileModel>)x[1], aim, (float)x[2], old);
+            F4ETests.Result b = fly((string)x[0], (Func<AgileModel>)x[1], aim, (float)x[2], now);
+            Console.WriteLine(row(a, Alt0)); Console.WriteLine(row(b, Alt0));
+            smallOk &= b.RollRateReversals <= 1 && b.PitchStickReversals <= 1 && b.SettleTime <= a.SettleTime + 1f && b.FinalOff < 1.5f;
+            smallText += (smallText.Length > 0 ? "; " : "") + a.RollRateReversals + " -> " + b.RollRateReversals + " reversals, " + a.SettleTime.ToString("0.0") + " -> " + b.SettleTime.ToString("0.0") + " s";
+        }
+        Expect(smallOk, "turns onto an aim below the horizon: at most one roll-rate reversal and no more than 1 s slower than 1.3.4 (" + smallText + ")");
+
+        // 3. The player holds full pull on the keyboard from 1.5 s to 9 s, far past the aim, then lets go.
+        Func<InstructorParams, float, F4ETests.Result> held = (p, dur) =>
+        {
+            AgileModel m = Kr67(240f, 1000f, false);
+            F4ETests.FlyOptions o = learned(m);
+            o.ManualPitch = t => t > 1.5f && t < 9f ? -1f : 0f;
+            InstructorParams q = Clone(p);
+            q.AoALimit = 27f;
+            return F4ETests.Fly((p.Legacy134 ? "1.3.4: " : "") + "full keyboard pull from 1.5 s, aim 90 right" + (dur > 9f ? ", let go at 9 s" : ""), m, Alt0, 0f, step(90f, 0f), dur, q, false, o);
+        };
+        F4ETests.Result ho = held(old, 9f), hn = held(now, 9f), hr = held(now, 16f);
+        Console.WriteLine(row(ho, Alt0)); Console.WriteLine(row(hn, Alt0)); Console.WriteLine(row(hr, Alt0));
+        Expect(ho.RollTravel > 300f && hn.RollTravel < 130f && hn.MaxSlip < 8f && hr.FinalOff < 3f,
+            "full pull held on the keyboard for 7.5 s, far past the aim: the aircraft keeps its bank and turns on instead of barrel-rolling around the aim (" + ho.RollTravel.ToString("0") + " -> " + hn.RollTravel.ToString("0") +
+            " deg rolled while the key is down); let go 85 deg past the aim, it turns back and is on it " + (hr.SettleTime - 9f).ToString("0.0") + " s later");
+
+        // 4. Blackout governor on an aircraft whose g follows the stick slowly, in a turn the player keeps going.
+        Func<InstructorParams, F4ETests.Result> sustained = p =>
+        {
+            AgileModel m = Kr67(237f, 1000f, true);
+            F4ETests.FlyOptions o = learned(m);
+            o.Blackout = true;
+            InstructorParams q = Clone(p);
+            q.AoALimit = 27f;
+            Func<float, Vector3> aim = t =>
+            {
+                Vector3 f = m.Q * Vector3.forward;
+                return F4ETests.Dir(t < 1f ? 0f : Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg + 80f, 0f);
+            };
+            return F4ETests.Fly(p.Legacy134 ? "1.3.4: sustained 9 g turn, slow pitch" : "sustained 9 g turn, slow pitch", m, Alt0, 0f, aim, 14f, q, false, o);
+        };
+        F4ETests.Result go = sustained(old), gn = sustained(now);
+        Console.WriteLine(string.Format(ci, "  {0,-46} pull cap down to {1:0.00}, largest g drop {2:0.0}, blood pressure down to {3:0.00}", go.Name, go.MinPullCap, go.GDip, go.MinBlood));
+        Console.WriteLine(string.Format(ci, "  {0,-46} pull cap down to {1:0.00}, largest g drop {2:0.0}, blood pressure down to {3:0.00}", gn.Name, gn.MinPullCap, gn.GDip, gn.MinBlood));
+        Expect(go.MinPullCap < 0.62f && go.GDip > 2.8f && gn.MinPullCap > 0.7f && gn.GDip < 2.4f && gn.MinBlood > 0.65f,
+            "blackout protection where the g follows the stick with half a second of lag: the pull settles instead of swinging (cap down to " + go.MinPullCap.ToString("0.00") + " -> " + gn.MinPullCap.ToString("0.00") +
+            ", largest g drop " + go.GDip.ToString("0.0") + " -> " + gn.GDip.ToString("0.0") + " g, blood pressure stays above " + gn.MinBlood.ToString("0.00") + ")");
+
+        // 5. The recorded KR-67 turn (181112, a 9 g turn at 290 m/s): what each law commands in the recorded states.
+        string c1 = System.IO.Path.Combine(dir, "flight_20261201_181112.csv");
+        if (System.IO.File.Exists(c1))
+        {
+            F4ETests.Decisions d0 = F4ETests.Decide("1.3.4, turn exit", c1, 46f, 48.3f, old, true, 27f, 27f, 12.88f, 3.99f, 0.2f, 5.7f, 180f);
+            F4ETests.Decisions d1 = F4ETests.Decide("turn exit", c1, 46f, 48.3f, now, true, 27f, 27f, 12.88f, 3.99f, 0.2f, 5.7f, 180f);
+            Expect(d0.StickReversals >= 1 && d0.MaxBankGoal > 130f && d1.StickReversals == 0 && d1.MaxBankGoal < 95f && d1.RollJitter < 0.6f * d0.RollJitter,
+                "fed the recorded end of the KR-67's 9 g turn (nose 5 deg high, 280 deg/s of roll per unit stick): the roll goal stays within " + d1.MaxBankGoal.ToString("0") +
+                " deg of bank (1.3.4 asked for a roll through inverted), no full-stick reversal (" + d0.StickReversals + " -> " + d1.StickReversals + "), roll stick motion " +
+                d0.RollJitter.ToString("0.000") + " -> " + d1.RollJitter.ToString("0.000") + " per step");
+        }
     }
 
     private static InstructorParams Clone(InstructorParams p)

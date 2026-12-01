@@ -31,6 +31,7 @@ internal sealed class PB22Model : CalibratedModel
     public override float ApCornerSpeed { get { return ApCorner; } }
     public override float RollTightnessValue { get { return RollTightness; } }
     public override float HalfSpan { get { return 11f; } }
+    public override float PitchRatePerStick { get { return GLimit * 9.81f / Mathf.Max(Speed, 0.75f * FbwCorner); } }
 
     public override float FbwRemap { get { float qr = Speed * Speed / (FbwCorner * FbwCorner); return 1f / Mathf.Max(qr, 1f); } }
 

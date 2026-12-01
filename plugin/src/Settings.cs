@@ -73,10 +73,11 @@ namespace MouseAimFlight
         public static ConfigEntry<float> MaxPush, PushAngle, PushRollLimit;
         public static ConfigEntry<float> RudderLargeAngleFactor, RudderMaxError;
         public static ConfigEntry<float> GroundYawGain, GroundYawRateMax, GroundSteerGain, GroundYawSmoothing;
-        public static ConfigEntry<float> ManualOverrideDeadzone;
+        public static ConfigEntry<float> ManualOverrideDeadzone, PitchRateSlew;
+        public static ConfigEntry<bool> ManualPitchHoldsBank;
         // 7. Protection
         public static ConfigEntry<AoAProtectionMode> AoAProtection;
-        public static ConfigEntry<float> AoALimit;
+        public static ConfigEntry<float> AoALimit, AoAHoldGain;
         public static ConfigEntry<bool> GroundAvoidance;
         public static ConfigEntry<float> GroundClearance, GroundPullG, GroundReactionTime, GroundMargin, GroundPullUpDeg;
         public static ConfigEntry<float> GroundAimYieldDistance;
@@ -213,10 +214,16 @@ namespace MouseAimFlight
             GroundYawSmoothing = F(c, I, "GroundYawSmoothing", 0.15f, 0f, 1f, "地面转向指令的平滑时间（秒）。");
             ManualOverrideDeadzone = F(c, I, "ManualOverrideDeadzone", 0.15f, 0.02f, 0.9f,
                 "键盘/摇杆的俯仰、滚转、偏航输入超过此值时接管对应的轴（与战雷相同），松开后指引员接回。摇杆回中有漂移时调大。");
+            ManualPitchHoldsBank = c.Bind(I, "ManualPitchHoldsBank", true,
+                "你自己用键盘/摇杆拉杆或推杆时，机头接近或越过瞄准点后保持当前坡度（飞机沿原来的方向继续转），不再只靠滚转去追瞄准点；瞄准点还在前方较远处时照常滚转对准。松开按键后指引员接回俯仰。关掉 = 1.3.4 及以前的行为（按住拉杆越过瞄准点后飞机会绕着瞄准点连续滚转）。");
+            PitchRateSlew = F(c, I, "PitchRateSlew", 1.2f, 0f, 5f,
+                "俯仰指令的变化率上限（按电传的俯仰角速度指令计，rad/s²）。游戏的电传驱动升降舵的速度有限，俯仰指令突变会让实际俯仰角速度冲过头、机头上下摆。0 = 不限制。");
 
             AoAProtection = c.Bind(P, "AoAProtection", AoAProtectionMode.Auto,
                 "迎角保护。Auto = 有电传的飞机按它自己电传的迎角限制（alphaLimiter，如 PB-22 为 15°、F-4E 为 27°）收住拉杆——游戏的迎角限制器很软，满杆仍会拉过头导致失速滚转；没有电传的飞机按 AoALimit。On = 总是按 AoALimit；Off = 关闭。");
             AoALimit = F(c, P, "AoALimit", 18f, 5f, 40f, "迎角上限（度）。");
+            AoAHoldGain = F(c, P, "AoAHoldGain", 2.5f, 0.5f, 6f,
+                "迎角保护的力度（1/秒）：迎角每低于上限 1°，允许的俯仰角速度比飞行轨迹自身的转弯角速度多这么多度/秒；到达上限时机头只随轨迹转，迎角保持不变。越小越早、越柔和地收杆；过大会在上限附近上下点头。");
             GroundAvoidance = c.Bind(P, "GroundAvoidance", true,
                 "防撞地：按雷达高度和速度算出仍能安全改出的最陡俯冲角，把瞄准方向抬到它之上，防止转弯掉高度等非本意的下沉撞地。瞄准点本身落在附近地面上时（攻击地面目标、开无人机撞目标）不干预，见 GroundAimYieldDistance。放下起落架时自动停用（方便降落）。");
             GroundClearance = F(c, P, "GroundClearance", 5f, 0f, 300f, "防撞地保留的最低离地高度（米）。贴地飞行躲雷达弹时可以再调低。");
@@ -322,6 +329,9 @@ namespace MouseAimFlight
             p.GroundYawRateMax = GroundYawRateMax.Value;
             p.GroundSteerGain = GroundSteerGain.Value;
             p.GroundYawSmoothing = GroundYawSmoothing.Value;
+            p.ManualPitchHoldsBank = ManualPitchHoldsBank.Value;
+            p.PitchRateSlew = PitchRateSlew.Value;
+            p.AoAHoldGain = AoAHoldGain.Value;
             p.GroundAvoidance = GroundAvoidance.Value;
             p.GroundClearance = GroundClearance.Value;
             p.GroundPullG = GroundPullG.Value;

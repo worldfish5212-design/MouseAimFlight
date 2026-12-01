@@ -92,7 +92,7 @@ namespace MouseAimFlight
         private bool unityMouseOk = true;
         private static FieldInfo hudCanvasField;
         private static FieldInfo flightAssistField;
-        private static FieldInfo fbwMaxRollField, fbwMaxRollSpeedField, fbwCornerField, cfMinSpeedField, cfMinAltField;
+        private static FieldInfo fbwMaxRollField, fbwMaxRollSpeedField, fbwCornerField, cfMinSpeedField, cfMinAltField, fbwGLimitField, fbwMaxPitchField;
         private static bool fbwFieldsLooked;
         private Texture2D ringTex, whiteTex;
         private GUIStyle textStyle;
@@ -526,6 +526,13 @@ namespace MouseAimFlight
                 Settings.CopyTo(prm);
                 prm.AoALimit = AoALimitFor(ac);
                 helo.Reset();
+                // the player's own pitch input: the instructor has to know when the pitch axis is not its own
+                float dzP = Settings.ManualOverrideDeadzone.Value;
+                if (Mathf.Abs(stockP) > dzP)
+                {
+                    st.ManualPitch = stockP;
+                    st.ManualPitchWeight = Mathf.Clamp01((Mathf.Abs(stockP) - dzP) / 0.25f);
+                }
                 o = instructor.Step(st, AimDir, prm, Time.fixedDeltaTime);
             }
             lastWasHelo = isHelo;
@@ -683,6 +690,13 @@ namespace MouseAimFlight
                 float fbwCorner = ReadFloat(fbwCornerField, fbw, corner > 1f ? corner : 150f);
                 float qf = fbwCorner > 1f ? v * v * rho / (fbwCorner * fbwCorner * 1.225f) : 1f;
                 st.RollRatePerStick = maxRoll * Mathf.Clamp(qf / Mathf.Max(maxRollSpeed, 1e-3f), 0.5f, 1f);
+                // ... and pitch rate target = stick * gLimitPositive * 9.81 / max(V, 0.75 * cornerSpeed), times
+                // clamp(q, 0.3, 1) below its corner-speed dynamic pressure; with the flight assist off and q <= 1.2
+                // the stick asks for maxPitchAngularVel instead.
+                float perStick = ReadFloat(fbwGLimitField, fbw, 9f) * 9.81f / Mathf.Max(v, 0.75f * Mathf.Max(fbwCorner, 1f));
+                if (qf < 1f) perStick *= Mathf.Clamp(qf, 0.3f, 1f);
+                if (qf <= 1.2f && !FlightAssistOn(ac)) perStick = ReadFloat(fbwMaxPitchField, fbw, perStick);
+                st.PitchRatePerStick = perStick;
                 // ControlsFilter.Filter skips the fly-by-wire below minSpeed or minAlt (most aircraft: on the ground).
                 st.FbwActive = ac.speed >= ReadFloat(cfMinSpeedField, cf, 25f) && ac.radarAlt >= ReadFloat(cfMinAltField, cf, 1f);
             }
@@ -720,6 +734,18 @@ namespace MouseAimFlight
             fbwCornerField = AccessTools.Field(typeof(ControlsFilter.FlyByWire), "cornerSpeed");
             cfMinSpeedField = AccessTools.Field(typeof(ControlsFilter), "minSpeed");
             cfMinAltField = AccessTools.Field(typeof(ControlsFilter), "minAlt");
+            fbwGLimitField = AccessTools.Field(typeof(ControlsFilter.FlyByWire), "gLimitPositive");
+            fbwMaxPitchField = AccessTools.Field(typeof(ControlsFilter.FlyByWire), "maxPitchAngularVel");
+        }
+
+        /// <summary>The aircraft's flight assist (off = the fly-by-wire takes the stick as a raw pitch rate at low speed).</summary>
+        private static bool FlightAssistOn(Aircraft ac)
+        {
+            if (ac.IsAutoHoverEnabled()) return true;
+            if (flightAssistField == null) flightAssistField = AccessTools.Field(typeof(Aircraft), "flightAssist");
+            if (flightAssistField == null) return true;
+            try { return (bool)flightAssistField.GetValue(ac); }
+            catch (Exception) { return true; }
         }
 
         private static float ReadFloat(FieldInfo f, object o, float fallback)
@@ -858,6 +884,9 @@ namespace MouseAimFlight
             r[c++] = lastWasHelo ? 1f : 0f;
             r[c++] = vb.sqrMagnitude > 25f ? Mathf.Atan2(vb.x, Mathf.Max(vb.z, 1f)) * Mathf.Rad2Deg : 0f;  // sideslip, + = moving right of the nose
             r[c++] = vel.x * vel.x + vel.z * vel.z > 25f ? Mathf.Repeat(Mathf.Atan2(vel.x, vel.z) * Mathf.Rad2Deg, 360f) : float.NaN;  // flight path bearing
+            r[c++] = ran && !lastWasHelo ? o.PitchCap : float.NaN;
+            r[c++] = ran && !lastWasHelo ? o.RollHold : float.NaN;
+            r[c++] = st.PitchRatePerStick;
             recorder.Commit();
         }
 
@@ -1175,6 +1204,7 @@ namespace MouseAimFlight
                     if (lastOut.GroundUrgency > 0.01f) t.Append("\nPULL UP");
                     else if (lastOut.GroundYield && Current.radarAlt < 300f) t.Append("\nAIM ON GROUND - NO AUTO PULL-UP");
                     if (lastOut.PullLimit < 0.95f) t.Append("\nG LIMIT (BLACKOUT)");
+                    if (!lastWasHelo && lastOut.PitchCap < 0.95f) t.Append("\nAOA LIMIT");
                 }
                 else t.Append("\nINSTRUCTOR IDLE");
             }

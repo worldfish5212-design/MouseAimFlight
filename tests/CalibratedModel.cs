@@ -25,7 +25,11 @@ internal abstract class CalibratedModel
     public abstract float FbwRoll(float stick, float rollRate);
     public abstract void Step(float pitchStick, float rollStick, float yawStick);
 
-    public float QRatio { get { return Speed * Speed / (ApCornerSpeed * ApCornerSpeed); } }
+    public virtual float QRatio { get { return Speed * Speed / (ApCornerSpeed * ApCornerSpeed); } }
+    /// <summary>rad/s of pitch rate the game's fly-by-wire asks per unit stick (what the mod works out from its values).</summary>
+    public virtual float PitchRatePerStick { get { return 9f * 9.81f / Mathf.Max(Speed, 0.75f * ApCornerSpeed); } }
+    /// <summary>Models with an atmosphere take the air density from the altitude of the record they fly.</summary>
+    public virtual void SetAltitudeForAir(float alt) { }
     /// <summary>s: how fast the flight path follows the nose sideways (the lift's 0.4 s by default).</summary>
     protected virtual float SideForceTime { get { return 0.4f; } }
     public Vector3 AngularVelocityWorld { get { return Q * new Vector3(-Qr, R, -P); } }

@@ -41,7 +41,7 @@ The mod only writes the pilot's stick inputs. Everything after that — the game
    The default Steam location is `C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option`. You can find yours via Steam → right-click the game → *Manage* → *Browse local files*.
 4. Start the game and take off. Mouse aim is on by default; press **F5** for the third-person view.
 
-To check that it loaded, look for a line like `Mouse Aim Flight 1.3.4: 9/9 patches applied` in `BepInEx\LogOutput.log`.
+To check that it loaded, look for a line like `Mouse Aim Flight 1.4.0: 9/9 patches applied` in `BepInEx\LogOutput.log`.
 
 ### Updating
 
@@ -68,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 | **H** | View lock on / off: the camera stops following the mouse and the aim circle moves on screen | `2. View / ViewLockKey`, `ViewLockHold`, `ViewLockMode` |
 | Numpad 5 (game's "Center") | Reset the aim direction to where the nose points | `2. View / CenterRecentersAim` |
 | Mouse wheel / PageUp / PageDown | Third-person camera distance (as stock) | |
-| W/S, A/D, Q/E, joystick | Temporarily take over pitch / roll / yaw | `6. Instructor / ManualOverrideDeadzone` |
+| W/S, A/D, Q/E, joystick | Temporarily take over pitch / roll / yaw. While you pull or push yourself the instructor keeps the bank once the nose is near or past the circle, so the aircraft simply turns on | `6. Instructor / ManualOverrideDeadzone`, `ManualPitchHoldsBank` |
 | **F10** | Save the last 60 s to `BepInEx\MouseAimFlight\flight_*.csv` | `5. HUD / RecorderKey` |
 
 Default keys avoid ones used by the game and by common mods (V is the game's "next countermeasure", F1 is ConfigurationManager, etc.). All keys and parameters can be changed live with **F1** (ConfigurationManager) or in `BepInEx\config\mouseaim.flight.instructor.cfg`.
@@ -81,8 +81,9 @@ Default keys avoid ones used by the game and by common mods (V is the game's "ne
 - **Turning** — drag the circle where you want to go. Small offsets give a gentle coordinated turn; large offsets bank hard and pull. There are no thresholds that make it switch back and forth.
 - **Low flying** — put the circle on the horizon to hold altitude. Ground avoidance only stops unintended sinking (e.g. a steep turn at low level) and keeps at least 5 m (`GroundClearance`).
 - **Ground attack / kamikaze drones** — if your aim line hits the ground within 3 km (`GroundAimYieldDistance`), the mod assumes you mean it and ground avoidance does not pull up. The status line shows `AIM ON GROUND - NO AUTO PULL-UP`. Lift the circle after the attack!
-- **High-G manoeuvres** — the instructor limits the pull when your blood pressure starts dropping (`GLocProtection`); the status line shows `G LIMIT`.
-- **Diving** — if the target is a little below the nose (< 25°) it pushes over; steeper, it rolls first and then pulls.
+- **High-G manoeuvres** — the instructor limits the pull when your blood pressure starts dropping (`GLocProtection`); the status line shows `G LIMIT`. At the aircraft's angle-of-attack limit it holds that angle (status line `AOA LIMIT`) — pulling harder with the keyboard there only bleeds speed.
+- **Tightening a turn with the keyboard** — holding pitch-up overrides the instructor's pitch (and its G and AoA limits). Let go before the nose reaches the circle; if you hold on, the aircraft keeps turning past it and comes back when you release.
+- **Diving** — if the target is a little below the nose (< 25°) it pushes over; steeper, it rolls inverted, pulls down and rolls upright again once the flight path has come round (the nose gets there first; it stays inverted for a moment with the nose already on the circle).
 - **Level flight** — the instructor aims the *nose*, not the velocity vector. To hold altitude, keep the circle slightly above the horizon.
 - **Landing** — ground avoidance is disabled with the gear down. Put the circle on the runway and lift it a little before touchdown to flare.
 - **Looking around** — hold Left Alt, or press L for a stock view; the aircraft keeps its heading.
@@ -110,6 +111,8 @@ Turn on `5. HUD / DebugOverlay` in F1 to see live values. Common adjustments:
 | Rocking side to side in fast dives / fine aiming | Increase `FineAimAngle` (3 → 4–6) or reduce `TurnSpeedCap` (1.2 → 1.0) |
 | Nose swinging left and right at high speed | Increase `RollRateTau` (0.5 → 0.8) |
 | Tail twitching / airframe buzzing in pitch at high speed | Increase `PitchSmoothing` (0.05 → 0.1) or reduce `PitchLeadFbw` |
+| Nose nodding / tail, canards or nozzles flapping in a hard turn (`AOA LIMIT` shown) | Reduce `7. Protection / AoAHoldGain` (2.5 → 1.5) or `6. Instructor / PitchRateSlew` (1.2 → 0.8) |
+| Aircraft keeps turning past the circle while I hold pitch-up | That is `ManualPitchHoldsBank`; turn it off for the old behaviour (it then rolls around the circle) |
 | Small lateral corrections too slow | Increase `TurnGain` (0.6 → 1) or `YawGain` |
 | Nose bobbing / overshooting in pitch | Increase `LeadTime` or `PitchDamping`, or reduce `PitchGain` |
 | Rolling back and forth / overshooting bank | Reduce `RollGain`, or reduce `RollStopMargin` / increase `RollLagTime`; keep `LearnRollAuthority` on |
@@ -129,7 +132,8 @@ Turn on `5. HUD / DebugOverlay` in F1 to see live values. Common adjustments:
 
 ## Compatibility and known limitations
 
-- Default parameters are calibrated from F-4E, PB-22, F-16 and SAH-46 flight records. Other aircraft learn their roll response in flight, but may still need tuning — flight records are very welcome.
+- Default parameters are calibrated from F-4E, PB-22, F-16, FS-20, KR-67 and SAH-46 flight records. Other aircraft learn their roll response in flight, but may still need tuning — flight records are very welcome.
+- Mods that replace an aircraft's flight-control system (the game's `ControlsFilter`) change how it answers the stick. The instructor copes (it works from measured angle of attack, g and roll response), but tell us about such mods when reporting a problem.
 - Tilt-rotor and other VTOL types are treated as fixed-wing aircraft.
 - With TrackIR / Tobii head tracking, the cockpit view keeps head tracking and mouse aim works only in the F5 view.
 - Client-side only; other players don't need the mod.
@@ -150,7 +154,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -GameDir "C:\Program Files 
 
 ### Offline tests
 
-`tests/` contains closed-loop tests that compile the **same** `Instructor.cs` against a Unity math stub and fly it on simplified flight models built from the game's FBW code and fitted to real flight records (F-4E, PB-22, F-16, SAH-46). They check signs, convergence, overshoot, tracking lag, noise rejection, ground avoidance, G-LOC protection and helicopter behaviour, and replay recorded flights.
+`tests/` contains closed-loop tests that compile the **same** `Instructor.cs` against a Unity math stub and fly it on simplified flight models built from the game's FBW code and fitted to real flight records (F-4E, PB-22, F-16, FS-20, SAH-46). They check signs, convergence, overshoot, tracking lag, noise rejection, ground avoidance, AoA and G-LOC protection and helicopter behaviour, and replay recorded flights.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\run.ps1
@@ -184,6 +188,15 @@ Using the predicted attitude acts as built-in damping: when the aircraft is alre
 | `tests/data/` | Flight records used for calibration and replay |
 
 ## Changelog
+
+**1.4.0** — Agile fly-by-wire fighters (KR-67, FS-20, FS-12, FS-3 and modded ones), from ten flight records. Four fixes:
+
+- **Hard turns: nose nodding, tail / canards / nozzles flapping, loss of control.** At altitude these aircraft sit on their angle-of-attack limit in every hard turn (the game's fly-by-wire limits it only softly, and not at all above corner-speed dynamic pressure). The mod's own limiter was all-or-nothing: full pull, zero, full pull once or twice a second, the elevator running stop to stop; an FS-20 swung between −22° and +36° of angle of attack, lost 2400 m and departed with 27° of sideslip. The limit is now *held*: the stick is a pitch-rate demand, so the instructor allows the rate the flight path turns at plus `AoAHoldGain` per degree of margin. The pitch demand also changes no faster than the fly-by-wire can follow (`PitchRateSlew`).
+- **Pulling the circle straight down: stuck inverted, rocking.** The nose reaches the circle long before the flight path does (16° of angle of attack in the record). The roll goal went to "upright" as soon as the nose was within 5°, the nose swung back, the goal went back to "inverted" — seven seconds of rocking upside down. The lift now stays where it is while the aircraft is loaded: it finishes the pull inverted, unloads, then rolls upright once. A half-turn roll also keeps its direction instead of picking the shorter way anew each frame.
+- **End of a turn: wings rocking.** A nose 5° high asked for a roll through inverted (280°/s on a KR-67). Close to the circle an upright aircraft now rolls wings level and pushes the nose down; only an aircraft already banked hard toward the circle finishes with a slice.
+- **Keyboard pitch held in a turn: barrel rolls that would not stop.** With the pitch axis in the player's hands the roll alone chased the circle. The bank is now held once the nose is near or past the circle (`ManualPitchHoldsBank`), and the aircraft turns back when the key is released.
+
+Also: G-LOC protection no longer swings between full and half pull on aircraft whose g follows the stick slowly; the status line shows `AOA LIMIT`; the flight record has three more columns. New settings `6. Instructor / ManualPitchHoldsBank`, `PitchRateSlew`, `7. Protection / AoAHoldGain`. In-game testing of this version showed none of these problems any more, including on quad-rotor helicopters, which had been reported to rock in hard turns too.
 
 **1.3.4** — F-16 attack run (from a flight record and video). Fixed the nose bobbing up and down after small aim adjustments, and the tail flapping while rolling. Mouse motion arrives in short bursts; the aim lead and the bank feed-forward extrapolated each flick as a fast-moving target (the error jumped from 0.4° to 8° and back), so the pitch went from full pull to push and back, the F-16's slow stabilator overshot (±50°/s pitch rate) and the wings rolled back and forth. Lead and feed-forward now follow only aim motion that lasts (`AimPersistence`, 0.5 s); steady tracking of a moving target is unchanged. New setting `6. Instructor / AimPersistence`.
 
