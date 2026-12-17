@@ -4,3 +4,5 @@ tests/bin/
 # build output - shipped via GitHub Releases instead
 dist/
 release/
+# in-game smoke test output (tests\ingame\run-ingame.ps1)
+tests/ingame/results/

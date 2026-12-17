@@ -1,18 +1,26 @@
 // Patches.cs - Harmony hooks into the game.
 //
+// Written against game 0.35 (Unity 6); it does not load on older game versions.
+//
 //   PilotPlayerState.PlayerAxisControls  (FixedUpdate)  stock code reads keyboard/joystick into ControlInputs;
 //       the postfix runs the instructor on top, before PilotPlayerState.FixedUpdateState calls
-//       Aircraft.FilterInputs (relaxed stability, fly-by-wire, auto trim all still apply to the result).
+//       Aircraft.FilterInputs (fly-by-wire, auto trim all still apply to the result).
 //   CameraChaseState.UpdateState          (LateUpdate)   replaced by the War Thunder style third-person camera,
 //       only while that view is active; the game's own chase view is untouched otherwise.
+//   CameraChaseState.ChangeState                          the game's Switch View key in the third-person view:
+//       back to the cockpit (the camera manager reads the key and asks the current state for the next view).
 //   CameraCockpitState.UpdateState        (LateUpdate)   stock head position, FOV and shake run; the postfix
 //       turns the head along the aim.
-//   CameraStateManager.SwitchState                        ends the third-person view when the game switches away.
+//   CameraStateManager.SwitchState                        ends the third-person view when the game switches away,
+//                                                         and gives the game its own HUD mode back first.
 //   FlightHud.Update                                      keeps the HUD upright (and centred) in the third-person view;
 //                                                         the prefix places the third-person camera first.
 //   CombatHUD.LateUpdate                                  prefix: camera placed before the unit markers are drawn.
 //   FuelGauge / ThrottleGauge                             readings kept upright with the upright HUD.
 //   GLOC.SimulateGLOC                                     the cockpit's blackout effects in the third-person view.
+//   GameplayUI.GameMessage, SoundManager.PlayInterfaceOneShot, HUDOptions.AutomaticToggle
+//       muted only inside the mod's own HUD mode switch (MouseAimController.SetHudMode): no "HUD Mode" message,
+//       no weapon-switch sound and no reset of the HUD options each time the third-person view is toggled.
 // The orbit camera (the game's Switch View, L) is not patched.
 using System;
 using HarmonyLib;
@@ -23,6 +31,8 @@ namespace MouseAimFlight
     [HarmonyPatch(typeof(PilotPlayerState), "PlayerAxisControls")]
     internal static class PlayerAxisControlsPatch
     {
+        private static bool joystickHeldOff;
+
         private static void Prefix(out bool __state, Pilot ___pilot)
         {
             __state = false;
@@ -32,10 +42,23 @@ namespace MouseAimFlight
             catch (Exception e) { mc.Fail("recorder", e); }
             if (mc.InstructorWanted() && PlayerSettings.virtualJoystickEnabled)
             {
+                if (!joystickHeldOff)
+                {
+                    // First step of the override: fade the game's stick marker out (the cockpit HUD of game 0.35
+                    // would otherwise keep it frozen at its last position).
+                    joystickHeldOff = true;
+                    try
+                    {
+                        FlightHud hud = SceneSingleton<FlightHud>.i;
+                        if (hud != null) hud.SetVirtualJoystick(Vector3.zero);
+                    }
+                    catch (Exception) { }
+                }
                 // The game's virtual joystick would turn the mouse into stick input; keep it out for this call.
                 PlayerSettings.virtualJoystickEnabled = false;
                 __state = true;
             }
+            else joystickHeldOff = false;
         }
 
         private static void Postfix(Pilot ___pilot, float ___pilotStrength)
@@ -63,6 +86,24 @@ namespace MouseAimFlight
             catch (Exception e)
             {
                 mc.Fail("third-person camera", e);
+                return true;
+            }
+        }
+    }
+
+    // Game 0.35: CameraStateManager.LateUpdate reads the Switch View key (tap) and calls ChangeState on the current
+    // camera state before that state's UpdateState. The stock chase state would go on to the fly-by camera.
+    [HarmonyPatch(typeof(CameraChaseState), "ChangeState")]
+    internal static class ChaseChangeStatePatch
+    {
+        private static bool Prefix(CameraStateManager cam)
+        {
+            MouseAimController mc = MouseAimController.I;
+            if (mc == null) return true;
+            try { return !mc.SwitchViewFromWtView(cam); }
+            catch (Exception e)
+            {
+                mc.Fail("third-person view switch", e);
                 return true;
             }
         }
@@ -169,10 +210,38 @@ namespace MouseAimFlight
     [HarmonyPatch(typeof(CameraStateManager), "SwitchState")]
     internal static class SwitchStatePatch
     {
-        private static void Postfix(CameraStateManager __instance, CameraBaseState state)
+        private static void Prefix(CameraStateManager __instance, CameraBaseState state)
         {
             MouseAimController mc = MouseAimController.I;
-            if (mc != null) mc.OnCameraSwitched(__instance, state);
+            if (mc == null) return;
+            try { mc.BeforeCameraSwitch(__instance, state); }
+            catch (Exception e) { mc.Fail("camera switch", e); }
         }
+
+        private static void Postfix(CameraStateManager __instance)
+        {
+            MouseAimController mc = MouseAimController.I;
+            if (mc != null) mc.OnCameraSwitched(__instance);
+        }
+    }
+
+    // The three side effects of HUDModeManager.SetMode that are not wanted when the mod switches the HUD mode for
+    // its third-person view. Each runs normally at every other time.
+    [HarmonyPatch(typeof(GameplayUI), "GameMessage", new Type[] { typeof(string) })]
+    internal static class HudModeMessagePatch
+    {
+        private static bool Prefix() { return !MouseAimController.SwitchingHudMode; }
+    }
+
+    [HarmonyPatch(typeof(SoundManager), "PlayInterfaceOneShot")]
+    internal static class HudModeSoundPatch
+    {
+        private static bool Prefix() { return !MouseAimController.SwitchingHudMode; }
+    }
+
+    [HarmonyPatch(typeof(HUDOptions), "AutomaticToggle")]
+    internal static class HudModeOptionsPatch
+    {
+        private static bool Prefix() { return !MouseAimController.SwitchingHudMode; }
     }
 }

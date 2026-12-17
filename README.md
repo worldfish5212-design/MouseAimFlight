@@ -8,7 +8,7 @@ A [BepInEx 5](https://github.com/BepInEx/BepInEx) plugin for **Nuclear Option** 
 
 The control law follows the method described in Gaijin's patent family *System and Method for Simulated Aircraft Control Through Desired Direction of Flight* (US8770979B2, US9011152B2, US9858830B2, EP2642467A1): the player only gives a *desired direction of flight*, and the instructor computes aileron, elevator and rudder inputs from a **predicted** attitude of the aircraft.
 
-The mod only writes the pilot's stick inputs. Everything after that — the game's relaxed stability, fly-by-wire, auto-trim and networking — is untouched. It is purely client-side and behaves like a different input device, so it also works in multiplayer.
+The mod only writes the pilot's stick inputs. Everything after that — the game's fly-by-wire, auto-trim and networking — is untouched. It is purely client-side and behaves like a different input device, so it also works in multiplayer.
 
 ## Features
 
@@ -24,7 +24,7 @@ The mod only writes the pilot's stick inputs. Everything after that — the game
 
 ## Requirements
 
-- **Nuclear Option** (Steam, Windows).
+- **Nuclear Option 0.35 or later** (Steam, Windows) — the update that moved the game to Unity 6. On game 0.34.x use [Mouse Aim Flight 1.4.0](../../releases/tag/v1.4.0); 1.5.0 and later do not load on the old game.
 - **BepInEx 5** (x64, Mono) installed in the game folder. If you already use other Nuclear Option mods, you most likely have it.
 - Optional: **BepInEx ConfigurationManager**, to change settings in-game with **F1**.
 
@@ -41,7 +41,7 @@ The mod only writes the pilot's stick inputs. Everything after that — the game
    The default Steam location is `C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option`. You can find yours via Steam → right-click the game → *Manage* → *Browse local files*.
 4. Start the game and take off. Mouse aim is on by default; press **F5** for the third-person view.
 
-To check that it loaded, look for a line like `Mouse Aim Flight 1.4.0: 9/9 patches applied` in `BepInEx\LogOutput.log`.
+To check that it loaded, look for a line like `Mouse Aim Flight 1.5.0: 13/13 patches applied` in `BepInEx\LogOutput.log`.
 
 ### Updating
 
@@ -136,6 +136,7 @@ Turn on `5. HUD / DebugOverlay` in F1 to see live values. Common adjustments:
 - Mods that replace an aircraft's flight-control system (the game's `ControlsFilter`) change how it answers the stick. The instructor copes (it works from measured angle of attack, g and roll response), but tell us about such mods when reporting a problem.
 - Tilt-rotor and other VTOL types are treated as fixed-wing aircraft.
 - With TrackIR / Tobii head tracking, the cockpit view keeps head tracking and mouse aim works only in the F5 view.
+- Game 0.35 has two HUDs: the new cockpit HUD (projected in the cockpit, the default) and the classic screen HUD of earlier versions. The game draws the cockpit HUD only in the cockpit view, so while the F5 view is on the mod switches the game to its classic HUD and switches back when you leave the view. With `2. View / ThirdPersonGameHud = false` nothing is switched and the F5 view has no game HUD. After spawning on the ground the classic HUD appears in the F5 view only once the cockpit start-up sequence (it begins with the first throttle input and takes a few seconds) has finished; before that the game has not started its HUD at all. A radar or jamming warning icon, or a missile's notch indicator, that appears just before a view switch may keep its old form (or be missing) until it expires.
 - Client-side only; other players don't need the mod.
 
 ## Building from source
@@ -162,6 +163,14 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1
 
 `tests\run.ps1 replay <csv> [start end]` replays a flight record's stick inputs into the F-4E model; `tests\run.ps1 trace <test>` prints per-frame data for one test.
 
+### In-game smoke test
+
+`tests\ingame\run-ingame.ps1` checks the mod against the installed game (Steam running, game closed). It builds the mod and a small test plugin into a private BepInEx folder under `%TEMP%` — the game's own `BepInEx\plugins` is not touched — starts the game straight into a free-flight mission, spawns an aircraft in the air, flies it on the instructor (level, two turns, a dive and recovery), goes through the cockpit view, the F5 view with each HUD layout, Switch View and the stock chase view, and writes a log, screenshots and a flight record to `tests\ingame\results\run_<time>`. About 90 seconds. `-Aircraft <prefab name>` picks another aircraft (`AttackHelo1`, `Fighter1`, `SmallFighter1`, `QuadVTOL1` …; for rotorcraft add `-Altitude 300 -Speed 20`). `-Ground` runs the other scenario instead: the aircraft comes out of a hangar the way the game spawns it, and the F5 view is checked before, during and after the cockpit start-up sequence.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\ingame\run-ingame.ps1
+```
+
 ## How it works (short version)
 
 Every physics frame (`Instructor.cs`):
@@ -185,9 +194,23 @@ Using the predicted attitude acts as built-in damping: when the aircraft is alre
 | `plugin/build.ps1` | Build script |
 | `install.ps1` | Install / uninstall script |
 | `tests/` | Offline closed-loop tests and calibrated aircraft models |
+| `tests/ingame/` | In-game smoke test (test plugin + runner script) |
 | `tests/data/` | Flight records used for calibration and replay |
 
 ## Changelog
+
+**1.5.0** — Game 0.35 (Unity 6). Needs game 0.35 or later.
+
+- **Builds and loads on the new game.** The game code the instructor is tuned against was compared with the old version: the fly-by-wire control laws, the helicopter fly-by-wire and the blackout model are unchanged (the fly-by-wire only gained an input lock used while an AI aircraft is launched from a rail). The game removed its relaxed-stability pre-filter, and pilots of the new "mechanical" kind no longer black out; neither needed a change, so the instructor's control laws and tuning are as in 1.4.0.
+- **F5 view: game HUD.** The game's new default HUD is drawn only in the cockpit view; in an outside view the game now shows no flight HUD at all. The F5 view switches the game to its classic screen HUD while it is on (silently: no "HUD Mode" message, no sound, HUD options untouched) and restores the cockpit HUD on every way out of the view.
+- **F5 view: Switch View (L).** The game now handles this key in its camera manager (tap = next view, hold 1 s = camera menu). In the F5 view a tap still goes back to the cockpit; holding opens the game's camera menu as in any other view.
+- The mod's own messages ("Flight control: Mouse Aim", "View Locked", "Flight data saved: …" and the F10 failure messages) also appear at the mod's status text where the game no longer shows its report line (outside views with the cockpit HUD).
+- The game's "hide UI" hides the mod's aim circle, nose cross and status text too, and the F5 view no longer switches the game's flight HUD back on while the UI is hidden.
+- The mouse is ignored for one frame after a view switch, as the game does, so a view change cannot jerk the aim direction.
+- The roll-response learner skips the game's new low-altitude high-speed turbulence (below 25 m above the sea from 250 m/s).
+- The game's virtual-joystick marker is centred when mouse aim takes over instead of freezing where it was.
+- Flight recorder: the buffer really holds 60 s now (it held 50 s at the game's 60 Hz physics rate).
+- `tests/ingame`: an automated in-game smoke test (spawns an aircraft, flies it on the instructor, walks through the views, saves screenshots and a log).
 
 **1.4.0** — Agile fly-by-wire fighters (KR-67, FS-20, FS-12, FS-3 and modded ones), from ten flight records. Four fixes:
 

@@ -11,7 +11,7 @@ namespace MouseAimFlight
 {
     internal sealed class FlightRecorder
     {
-        public const int Capacity = 3000; // 60 s at 50 Hz
+        public const int Capacity = 3600; // 60 s at the game's 60 Hz physics step
 
         public static readonly string[] Columns =
         {

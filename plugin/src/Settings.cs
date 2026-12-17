@@ -111,7 +111,7 @@ namespace MouseAimFlight
             ThirdPersonKey = c.Bind(V, "ThirdPersonKey", new KeyboardShortcut(KeyCode.F5),
                 "进入 / 退出战雷式第三人称视角（带游戏 HUD 与小地图）。退出时回到进入前的视角。游戏自己的“切换视角”（L）在此视角下回到座舱。");
             ThirdPersonGameHud = c.Bind(V, "ThirdPersonGameHud", true,
-                "第三人称视角里显示游戏自己的飞行 HUD（高度、速度、过载、航向、武器与弹药、对抗措施与数量、告警、目标框等，与座舱里看到的一致）。");
+                "第三人称视角里显示游戏自己的飞行 HUD（高度、速度、过载、航向、武器与弹药、对抗措施与数量、告警、目标框等）。游戏 0.35 起默认的座舱投影 HUD 只在座舱视角里绘制，所以进入本视角时会自动切到游戏的经典屏幕 HUD，退出时切回；关掉本项则不切换，本视角里也就没有游戏 HUD。在地面出生后要等座舱开机流程（第一次动油门时开始）走完，本视角里才会出现游戏 HUD。");
             ThirdPersonHudLayout = c.Bind(V, "ThirdPersonHudLayout", HudLayout.Fixed,
                 "第三人称视角里游戏 HUD 的摆放。Fixed = 固定在屏幕中央且始终正立（机动时也看得清；游戏的机头符号隐藏，改由模组的机头十字标出机头）；Upright = 跟随机头位置但不随飞机滚转；Stock = 与游戏一致（跟随机头并随飞机滚转）。");
             ThirdPersonGEffects = c.Bind(V, "ThirdPersonGEffects", true,

@@ -8,7 +8,8 @@
 //   Update        mouse -> desired direction (AimDir), free look, view lock, recentre, keys, recorder
 //   FixedStep     (PilotPlayerState patch) runs the Instructor, mixes in keyboard / joystick per axis, records
 //   DriveWtView   (CameraChaseState patch) the third-person camera, hosted in the game's chase camera state so
-//                 the game's own flight HUD and minimap can be shown, as the game does for its chase view
+//                 the game's own flight HUD and minimap can be shown. Since game 0.35 the game's default HUD is
+//                 drawn only in the cockpit view, so the view switches the game to its classic HUD while it is on
 //   DriveFirstPerson (CameraCockpitState patch) turns the pilot's head along the aim
 //   OnGUI         aim circle, nose cross (when the game HUD is off), status, debug values
 using System;
@@ -20,6 +21,7 @@ using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
+using NuclearOption.PhysicalHUD;
 using UnityEngine;
 
 namespace MouseAimFlight
@@ -47,6 +49,12 @@ namespace MouseAimFlight
         private int drawnFrame = -10;
         private CameraBaseState returnState;
         private bool mapWasActive;
+        private int mouseGraceFrame = -10;      // no mouse input up to this frame (just after a view switch)
+
+        // Game 0.35+: the HUD mode manager the mod switched to the classic HUD for the third-person view.
+        private HUDModeManager forcedHudManager;
+        /// <summary>True only inside the mod's own HUDModeManager.SetMode call (mutes the game's side effects).</summary>
+        public static bool SwitchingHudMode;
 
         private bool aimInit, camInit, fpInit, chaseInit;
         private Quaternion camRot = Quaternion.identity;
@@ -66,6 +74,7 @@ namespace MouseAimFlight
         private bool manualPitch, manualRoll, manualYaw;
         private string toast;
         private float toastUntil;
+        private bool toastAlone;                // the message is shown even where the mod draws nothing else
 
         // Roll response (authority and damping at corner-speed dynamic pressure), learned in flight.
         private readonly RollLearner rollLearner = new RollLearner();
@@ -130,6 +139,7 @@ namespace MouseAimFlight
                 view = ViewKind.None;
                 FreeLook = false;
                 ViewLocked = false;
+                RestoreHudMode();
                 return;
             }
             if (ac != Current)
@@ -158,6 +168,8 @@ namespace MouseAimFlight
             }
 
             view = ViewFor(cam, ac);
+            // safety net: the classic HUD is only for the third-person view, whatever route ended it
+            if (view != ViewKind.ThirdPerson) RestoreHudMode();
             if (view == ViewKind.None)
             {
                 FreeLook = false;
@@ -284,18 +296,43 @@ namespace MouseAimFlight
         {
             WtView = false;
             if (target == null || target == cam.chaseState) target = cam.cockpitState;
+            RestoreHudMode();
             cam.SwitchState(target);
             if (target != cam.cockpitState && !mapWasActive && SceneSingleton<DynamicMap>.i != null && !DynamicMap.mapMaximized)
                 DynamicMap.EnableCanvas(false);
         }
 
+        /// <summary>
+        /// CameraChaseState.ChangeState prefix. Since game 0.35 the camera manager reads the Switch View key itself
+        /// (tap = next view, 1 s hold = camera menu) and asks the current state for the next one; the stock chase
+        /// state goes on to the fly-by camera. From the mod's third-person view the key goes back to the cockpit,
+        /// the start of the stock view cycle. True when handled (the stock switch is skipped).
+        /// </summary>
+        public bool SwitchViewFromWtView(CameraStateManager cam)
+        {
+            Aircraft ac = Current;
+            if (cam == null || !WtView || ac == null || ViewFor(cam, ac) != ViewKind.ThirdPerson) return false;
+            ExitWtView(cam, cam.cockpitState);
+            return true;
+        }
+
+        /// <summary>CameraStateManager.SwitchState prefix: the game's own HUD is back before the next view starts.</summary>
+        public void BeforeCameraSwitch(CameraStateManager cam, CameraBaseState state)
+        {
+            if (cam != null && state != cam.chaseState) RestoreHudMode();
+        }
+
         /// <summary>CameraStateManager.SwitchState postfix: leaving the chase state by any route ends the view.</summary>
-        public void OnCameraSwitched(CameraStateManager cam, CameraBaseState state)
+        public void OnCameraSwitched(CameraStateManager cam)
         {
             camInit = false;
             fpInit = false;
             chaseInit = false;
-            if (WtView && cam != null && state != cam.chaseState) WtView = false;
+            // The game ignores view input for a frame after entering the cockpit (a mouse jump on the switch);
+            // here that jump would move the direction the aircraft is flown to.
+            mouseGraceFrame = Time.frameCount + 1;
+            // the state the manager is really in: a switch can be refused (mission editor)
+            if (WtView && cam != null && cam.currentState != cam.chaseState) WtView = false;
         }
 
         /// <summary>
@@ -304,12 +341,74 @@ namespace MouseAimFlight
         /// </summary>
         private void EnsureHud()
         {
+            try { EnsureClassicHud(); }
+            catch (Exception e) { Fail("HUD mode", e); }
+            if (GameplayUI.UIHidden) return; // "Hide UI" in the pause menu: the game switched its HUD off on purpose
             if (DynamicMap.mapMaximized) return;
-            if (Settings.ThirdPersonGameHud.Value && SceneSingleton<FlightHud>.i != null && !FlightHudVisible())
+            if (Settings.ThirdPersonGameHud.Value && SceneSingleton<FlightHud>.i != null && !FlightHudCanvasActive())
                 FlightHud.EnableCanvas(true);
             DynamicMap map = SceneSingleton<DynamicMap>.i;
             if (Settings.ThirdPersonMinimap.Value && map != null && !map.gameObject.activeSelf)
                 DynamicMap.EnableCanvas(true);
+        }
+
+        /// <summary>
+        /// Game 0.35 has two HUDs: the classic screen HUD of earlier versions (HUDMode.LegacyCanvas) and the new
+        /// cockpit HUD (Physical3D, the default), which is projected in the cockpit and drawn only while the camera
+        /// is in cockpit mode. In Physical3D the game switches the classic flight symbols, gauges, unit markers and
+        /// report text off, so an outside view has no HUD at all. While the third-person view is on (and set to show
+        /// the game HUD) the game is switched to its classic HUD, with its own SetMode, and back when the view ends.
+        /// Not during the cockpit start-up sequence: that would leave the cockpit HUD hidden afterwards.
+        /// </summary>
+        private void EnsureClassicHud()
+        {
+            HUDModeManager m = SceneSingleton<HUDModeManager>.i;
+            if (forcedHudManager != null && forcedHudManager != m) forcedHudManager = null; // another scene
+            if (!Settings.ThirdPersonGameHud.Value)
+            {
+                RestoreHudMode();
+                return;
+            }
+            if (m == null || !m.IsPhysical3D || BootHandler.IsBooting) return;
+            // Noted before the call: SetMode changes the mode first and then runs the HUD's handlers, so if one of
+            // those throws the mode is already changed and still has to be put back when the view ends.
+            forcedHudManager = m;
+            SetHudMode(m, HUDMode.LegacyCanvas);
+        }
+
+        /// <summary>Back to the game's own HUD mode, if (and only if) the mod changed it.</summary>
+        public void RestoreHudMode()
+        {
+            HUDModeManager m = forcedHudManager;
+            if ((object)m == null) return;
+            forcedHudManager = null;
+            try
+            {
+                if (m != null && m.CurrentMode == HUDMode.LegacyCanvas) SetHudMode(m, HUDMode.Physical3D);
+            }
+            catch (Exception e) { Fail("HUD mode restore", e); }
+        }
+
+        private static void SetHudMode(HUDModeManager m, HUDMode mode)
+        {
+            // SetMode also posts a "HUD Mode" message, replays the weapon-switch sound and resets the HUD
+            // options; those are muted while this flag is set (Patches.cs).
+            // It also rebuilds the weapon's HUD, and the bomb sight's sets the camera's wanted field of view to the
+            // cockpit default: kept as it was (the third-person view zooms around that value).
+            CameraStateManager cam = SceneSingleton<CameraStateManager>.i;
+            float fov = cam != null ? cam.desiredFOV : 0f;
+            SwitchingHudMode = true;
+            try { m.SetMode(mode); }
+            finally
+            {
+                SwitchingHudMode = false;
+                if (cam != null) cam.desiredFOV = fov;
+            }
+        }
+
+        private void OnDestroy()
+        {
+            RestoreHudMode();
         }
 
         /// <summary>
@@ -322,13 +421,14 @@ namespace MouseAimFlight
         {
             bool inView = HudUprightInView();
             HudLayout layout = Settings.ThirdPersonHudLayout.Value;
-            if (!inView || center == null)
+            // nothing to lay out while the game keeps its classic flight symbols off (cockpit HUD mode)
+            if (!inView || center == null || !hud.LegacyHUDVisible)
             {
                 RestoreWaterline();
                 return;
             }
-            // FlightHud.Update has just put the centre on the nose and rolled it, put the flight path marker on its
-            // screen point (before the roll) and levelled the pitch ladder with the camera (after it). The weapon
+            // FlightHud.Update has just put the centre on the nose and rolled it, placed the flight path marker on
+            // its screen point and levelled the pitch ladder with the camera. The weapon
             // symbols hang under the centre too but are placed later, in CombatHUD.LateUpdate. Moving the centre
             // now would carry the marker and the ladder along if they hang under it, so both go back to where the
             // game put them.
@@ -377,7 +477,7 @@ namespace MouseAimFlight
             waterlineHud = null;
         }
 
-        private static bool FlightHudVisible()
+        private static bool FlightHudCanvasActive()
         {
             FlightHud hud = SceneSingleton<FlightHud>.i;
             if (hud == null) return false;
@@ -386,13 +486,35 @@ namespace MouseAimFlight
             return canvas != null && canvas.gameObject.activeSelf;
         }
 
+        /// <summary>
+        /// True while the game's own flight symbols (nose symbol, flight path marker, pitch ladder) are on screen:
+        /// the classic HUD with its symbols on, or the cockpit HUD while the game is drawing it.
+        /// </summary>
+        private static bool GameFlightHudVisible()
+        {
+            FlightHud hud = SceneSingleton<FlightHud>.i;
+            if (hud == null || !FlightHudCanvasActive()) return false;
+            if (hud.LegacyHUDVisible) return true;
+            PhysicalHUDRoot root = SceneSingleton<PhysicalHUDRoot>.i;
+            Camera overlay = root != null ? root.HUDOverlayCamera : null;
+            return overlay != null && overlay.enabled;
+        }
+
+        /// <summary>True while the game's report line (AircraftActionsReport) can be seen.</summary>
+        private static bool GameReportVisible()
+        {
+            HUDModeManager m = SceneSingleton<HUDModeManager>.i;
+            if (m == null || !m.IsPhysical3D) return true;
+            return CameraStateManager.cameraMode == CameraMode.cockpit;
+        }
+
         // ------------------------------------------------------------------ mouse
 
         private void ApplyMouse(CameraStateManager cam, Rewired.Player player, bool aimMode)
         {
             float dx, dy;
             if (!ReadMouse(cam, player, out dx, out dy)) return;
-            if (dx == 0f && dy == 0f) return;
+            if (dx == 0f && dy == 0f || Time.frameCount <= mouseGraceFrame) return;
             Transform ct = cam.transform;
             if (!aimMode)
             {
@@ -664,12 +786,12 @@ namespace MouseAimFlight
             AircraftState st = new AircraftState();
             st.Rotation = rb.rotation;
             st.AngularVelocity = rb.angularVelocity;
-            st.Velocity = rb.velocity;
+            st.Velocity = rb.linearVelocity;
             st.RadarAltitude = ac.radarAlt;
             st.OnGround = ac.radarAlt < ac.definition.spawnOffset.y + 1f; // same test the stock code uses
             st.GearDown = ac.gearDeployed;
             float rho = ac.airDensity > 0.01f ? ac.airDensity : 1.225f;
-            float v = rb.velocity.magnitude;
+            float v = rb.linearVelocity.magnitude;
             AircraftParameters ap = ac.GetAircraftParameters();
             float corner = ap != null ? ap.cornerSpeed : 0f;
             if (corner > 1f)
@@ -772,8 +894,12 @@ namespace MouseAimFlight
             rollRateHist[0] = p;                                             // rate at step k
             histCount++;
             float dt = Time.fixedDeltaTime;
-            if (histCount < aileronHist.Length || dt <= 0f || st.OnGround || ac.radarAlt < 10f || rb.velocity.magnitude < 50f) return;
+            float speed = rb.linearVelocity.magnitude;
+            if (histCount < aileronHist.Length || dt <= 0f || st.OnGround || ac.radarAlt < 10f || speed < 50f) return;
             if (ac.cockpit == null || ac.cockpit.IsDetached() || st.QRatio <= 0f || st.GForce > 3.5f) return;
+            // Game 0.35 shakes the air below 25 m above sea level from 250 m/s (sea-skim turbulence): those
+            // samples say nothing about the ailerons.
+            if (speed >= 250f && GlobalPositionExtensions.GlobalY(rb.position) <= 25f) return;
             int d = Mathf.Clamp(Mathf.RoundToInt(0.05f / dt), 1, aileronHist.Length - 2);
             float pdot = (rollRateHist[0] - rollRateHist[2]) / (2f * dt);    // centred on step k-1
             rollLearner.Add(aileronHist[d], rollRateHist[1], pdot, st.QRatio, dt);
@@ -821,7 +947,7 @@ namespace MouseAimFlight
             float[] r = recorder.Begin();
             Quaternion rot = rb.rotation;
             Quaternion inv = Quaternion.Inverse(rot);
-            Vector3 vel = rb.velocity;
+            Vector3 vel = rb.linearVelocity;
             Vector3 vb = inv * vel;
             Vector3 rate = inv * rb.angularVelocity;
             Vector3 fwd = rot * Vector3.forward, up = rot * Vector3.up;
@@ -895,6 +1021,7 @@ namespace MouseAimFlight
             if (recorder.Count == 0)
             {
                 ShowToast("No flight data yet");
+                toastAlone = true; // also where the mod draws nothing else
                 return;
             }
             try
@@ -912,6 +1039,7 @@ namespace MouseAimFlight
             {
                 Fail("SaveRecording", e);
                 ShowToast("Saving flight data failed (see log)");
+                toastAlone = true;
             }
         }
 
@@ -957,13 +1085,7 @@ namespace MouseAimFlight
 
             if (GameManager.flightControlsEnabled && player != null && !Cursor.visible)
             {
-                // The game's Switch View (L) goes back to the cockpit, the start of the stock view cycle.
-                if (GameManager.gameState != GameState.Editor &&
-                    player.GetButtonTimedPressUp("Switch View", 0f, PlayerSettings.clickDelay))
-                {
-                    ExitWtView(cam, cam.cockpitState);
-                    return true;
-                }
+                // The game's Switch View (L) is handled in SwitchViewFromWtView (CameraChaseState.ChangeState).
                 // zoom and FOV the way the stock orbit camera does it
                 zoomSpeed -= player.GetAxis("Zoom View") * 60f * dt;
                 if (cam.mainCamera != null)
@@ -1021,7 +1143,7 @@ namespace MouseAimFlight
                 pos = hit.point - back * 0.5f + hit.normal * 0.3f;
             }
             cam.transform.SetPositionAndRotation(pos, rot);
-            cam.cameraVelocity = rb != null ? rb.velocity : Vector3.zero;
+            cam.cameraVelocity = rb != null ? rb.linearVelocity : Vector3.zero;
             if (cam.mainCamera != null)
             {
                 float target = Mathf.Clamp(cam.desiredFOV + fovAdjust, 15f, 110f);
@@ -1088,7 +1210,7 @@ namespace MouseAimFlight
         /// <summary>Stock flight controls: chase camera behind the flight path, plus the mouse look-around.</summary>
         private Quaternion ChaseRotation(Aircraft ac, Rigidbody rb, float dt)
         {
-            Vector3 v = rb != null ? rb.velocity : Vector3.zero;
+            Vector3 v = rb != null ? rb.linearVelocity : Vector3.zero;
             Vector3 baseDir = v.magnitude > 30f ? v.normalized : ac.cockpit.xform.forward;
             chaseDir = chaseInit ? Vector3.Slerp(chaseDir, baseDir, 1f - Mathf.Exp(-4f * dt)).normalized : baseDir;
             chaseInit = true;
@@ -1161,18 +1283,29 @@ namespace MouseAimFlight
 
         private void DrawHud()
         {
-            if (Current == null || drawnFrame != Time.frameCount) return;
+            // the game's "hide the UI" (screenshots, recordings) hides the mod's markers and text too
+            if (GameplayUI.UIHidden && !Settings.DebugOverlay.Value) return;
+            float s = Mathf.Max(0.5f, Settings.MarkerScale.Value) * Screen.height / 1080f;
+            if (Current == null || drawnFrame != Time.frameCount)
+            {
+                // a view the mod does not draw in: only its own message, where the game's report line is not shown
+                if (toastAlone && toast != null && Time.unscaledTime < toastUntil)
+                {
+                    EnsureGui();
+                    DrawStatusText(toast, s);
+                }
+                return;
+            }
             CameraStateManager cam = SceneSingleton<CameraStateManager>.i;
             if (cam == null || cam.mainCamera == null || Current.cockpit == null) return;
             EnsureGui();
             Camera c = cam.mainCamera;
-            float s = Mathf.Max(0.5f, Settings.MarkerScale.Value) * Screen.height / 1080f;
             if (Settings.ShowMarkers.Value)
             {
                 Vector3 cp = c.transform.position;
                 Transform x = Current.cockpit.xform;
                 bool aimMode = MouseAimActive(Current);
-                bool hudVisible = FlightHudVisible();
+                bool hudVisible = GameFlightHudVisible();
                 // With the Fixed HUD layout the game's nose symbol is hidden, so the nose cross always marks the nose.
                 bool fixedHud = drawnView == ViewKind.ThirdPerson && hudVisible && Settings.ThirdPersonHudLayout.Value == HudLayout.Fixed;
                 if (fixedHud || (aimMode && (Settings.NoseCrossWithGameHud.Value || !hudVisible)))
@@ -1185,6 +1318,7 @@ namespace MouseAimFlight
                 }
             }
             if (Settings.ShowStatus.Value) DrawStatus(s);
+            else if (toastAlone && toast != null && Time.unscaledTime < toastUntil) DrawStatusText(toast, s);
             if (Settings.DebugOverlay.Value) DrawDebug(s);
         }
 
@@ -1209,6 +1343,11 @@ namespace MouseAimFlight
                 else t.Append("\nINSTRUCTOR IDLE");
             }
             if (toast != null && Time.unscaledTime < toastUntil) t.Append('\n').Append(toast);
+            DrawStatusText(t.ToString(), s);
+        }
+
+        private void DrawStatusText(string text, float s)
+        {
             textStyle.fontSize = Mathf.RoundToInt(15f * s);
             float w = 460f * s, h = textStyle.lineHeight * 7f, m = 16f * s;
             Rect r;
@@ -1220,7 +1359,7 @@ namespace MouseAimFlight
                 case ScreenCorner.BottomRight: r = new Rect(Screen.width - w - m, Screen.height - h - m, w, h); anchor = TextAnchor.LowerRight; break;
                 default: r = new Rect(m, Screen.height - h - m, w, h); anchor = TextAnchor.LowerLeft; break;
             }
-            Shadowed(r, t.ToString(), anchor);
+            Shadowed(r, text, anchor);
         }
 
         private void DrawDebug(float s)
@@ -1377,12 +1516,25 @@ namespace MouseAimFlight
         {
             toast = text;
             toastUntil = Time.unscaledTime + 4f;
+            toastAlone = false;
         }
 
         private static void Report(string text)
         {
             AircraftActionsReport r = SceneSingleton<AircraftActionsReport>.i;
             if (r != null) r.ReportText(text, 3f);
+            // Game 0.35: with the cockpit HUD the report line is drawn only in the cockpit view. Elsewhere the
+            // message goes to the mod's own text, also when the status block is off.
+            MouseAimController mc = I;
+            if (mc == null) return;
+            bool hidden;
+            try { hidden = !GameReportVisible(); }
+            catch (Exception) { hidden = false; }
+            if (hidden)
+            {
+                mc.ShowToast(text.Replace("<b>", "").Replace("</b>", ""));
+                mc.toastAlone = true;
+            }
         }
 
         public void Fail(string where, Exception e)
