@@ -21,8 +21,13 @@
 //   GameplayUI.GameMessage, SoundManager.PlayInterfaceOneShot, HUDOptions.AutomaticToggle
 //       muted only inside the mod's own HUD mode switch (MouseAimController.SetHudMode): no "HUD Mode" message,
 //       no weapon-switch sound and no reset of the HUD options each time the third-person view is toggled.
+//   CombatHUD.DisplayHit                                  transpiler: the classic HUD's gun hit marker and hit
+//       sound, which the game gives in the cockpit view only, also in the mod's third-person view.
 // The orbit camera (the game's Switch View, L) is not patched.
 using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using UnityEngine;
 
@@ -243,5 +248,53 @@ namespace MouseAimFlight
     internal static class HudModeOptionsPatch
     {
         private static bool Prefix() { return !MouseAimController.SwitchingHudMode; }
+    }
+
+    // CombatHUD.DisplayHit - a bullet of the player's aircraft hit a unit: the classic HUD shows a hit marker on
+    // the spot and plays the hit sound. It starts with
+    //     if (cameraManager.currentState != cameraManager.cockpitState) return;
+    // so an outside view gets neither (the cockpit HUD's own DisplayHit has no such test, but the third-person view
+    // runs on the classic HUD). The comparison is replaced by a call to InHitMarkerView, which is also true in the
+    // mod's third-person view; everything after it - the unit filter, the marker, the sound, the game's "show hit
+    // markers" setting before it - is the game's own code. Any other outside view stays as it is.
+    [HarmonyPatch(typeof(CombatHUD), "DisplayHit")]
+    internal static class HitMarkerPatch
+    {
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            List<CodeInstruction> code = new List<CodeInstruction>(instructions);
+            FieldInfo cockpit = AccessTools.Field(typeof(CameraStateManager), "cockpitState");
+            MethodInfo test = AccessTools.Method(typeof(HitMarkerPatch), "InHitMarkerView");
+            int at = -1, found = 0;
+            for (int i = 1; i < code.Count; i++)
+            {
+                if (code[i - 1].opcode != OpCodes.Ldfld || !Equals(code[i - 1].operand, cockpit)) continue;
+                if (code[i].opcode != OpCodes.Bne_Un && code[i].opcode != OpCodes.Bne_Un_S) continue;
+                at = i;
+                found++;
+            }
+            if (cockpit == null || test == null || found != 1)
+            {
+                // a game version with another DisplayHit: left alone (no hit markers in the third-person view)
+                if (MouseAimController.Log != null)
+                    MouseAimController.Log.LogWarning("CombatHUD.DisplayHit has changed (camera test found " + found + " times): hit markers stay cockpit-only.");
+                return code;
+            }
+            // "bne.un L" (leave when the two differ) becomes "call InHitMarkerView; brfalse L"
+            object leave = code[at].operand;
+            code[at].opcode = OpCodes.Call;
+            code[at].operand = test;
+            code.Insert(at + 1, new CodeInstruction(OpCodes.Brfalse, leave));
+            return code;
+        }
+
+        /// <summary>The game's own test (cockpit view), or the mod's third-person view.</summary>
+        public static bool InHitMarkerView(CameraBaseState current, CameraCockpitState cockpit)
+        {
+            if ((object)current == (object)cockpit) return true;
+            MouseAimController mc = MouseAimController.I;
+            try { return mc != null && mc.HitMarkersInView(); }
+            catch (Exception) { return false; }
+        }
     }
 }

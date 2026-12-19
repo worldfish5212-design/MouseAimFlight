@@ -41,7 +41,7 @@ The mod only writes the pilot's stick inputs. Everything after that — the game
    The default Steam location is `C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option`. You can find yours via Steam → right-click the game → *Manage* → *Browse local files*.
 4. Start the game and take off. Mouse aim is on by default; press **F5** for the third-person view.
 
-To check that it loaded, look for a line like `Mouse Aim Flight 1.5.0: 13/13 patches applied` in `BepInEx\LogOutput.log`.
+To check that it loaded, look for a line like `Mouse Aim Flight 1.5.1: 14/14 patches applied` in `BepInEx\LogOutput.log`.
 
 ### Updating
 
@@ -137,6 +137,7 @@ Turn on `5. HUD / DebugOverlay` in F1 to see live values. Common adjustments:
 - Tilt-rotor and other VTOL types are treated as fixed-wing aircraft.
 - With TrackIR / Tobii head tracking, the cockpit view keeps head tracking and mouse aim works only in the F5 view.
 - Game 0.35 has two HUDs: the new cockpit HUD (projected in the cockpit, the default) and the classic screen HUD of earlier versions. The game draws the cockpit HUD only in the cockpit view, so while the F5 view is on the mod switches the game to its classic HUD and switches back when you leave the view. With `2. View / ThirdPersonGameHud = false` nothing is switched and the F5 view has no game HUD. After spawning on the ground the classic HUD appears in the F5 view only once the cockpit start-up sequence (it begins with the first throttle input and takes a few seconds) has finished; before that the game has not started its HUD at all. A radar or jamming warning icon, or a missile's notch indicator, that appears just before a view switch may keep its old form (or be missing) until it expires.
+- A few things exist only on the cockpit HUD, or only work in the cockpit view, and are absent in the F5 view: the terrain-warning flash (the warning sound still plays), the targeting-camera picture, the marks on vehicles under a hold order, and free aiming of a manually controlled turret (a selected target is tracked in any view). The EW-25's classic HUD has no approach angle-of-attack indexer.
 - Client-side only; other players don't need the mod.
 
 ## Building from source
@@ -165,7 +166,7 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1
 
 ### In-game smoke test
 
-`tests\ingame\run-ingame.ps1` checks the mod against the installed game (Steam running, game closed). It builds the mod and a small test plugin into a private BepInEx folder under `%TEMP%` — the game's own `BepInEx\plugins` is not touched — starts the game straight into a free-flight mission, spawns an aircraft in the air, flies it on the instructor (level, two turns, a dive and recovery), goes through the cockpit view, the F5 view with each HUD layout, Switch View and the stock chase view, and writes a log, screenshots and a flight record to `tests\ingame\results\run_<time>`. About 90 seconds. `-Aircraft <prefab name>` picks another aircraft (`AttackHelo1`, `Fighter1`, `SmallFighter1`, `QuadVTOL1` …; for rotorcraft add `-Altitude 300 -Speed 20`). `-Ground` runs the other scenario instead: the aircraft comes out of a hangar the way the game spawns it, and the F5 view is checked before, during and after the cockpit start-up sequence.
+`tests\ingame\run-ingame.ps1` checks the mod against the installed game (Steam running, game closed). It builds the mod and a small test plugin into a private BepInEx folder under `%TEMP%` — the game's own `BepInEx\plugins` is not touched — starts the game straight into a free-flight mission, spawns an aircraft in the air, flies it on the instructor (level, two turns, a dive and recovery), goes through the cockpit view, the F5 view with each HUD layout, Switch View and the stock chase view, and writes a log, screenshots and a flight record to `tests\ingame\results\run_<time>`. About 90 seconds. `-Aircraft <prefab name>` picks another aircraft (`AttackHelo1`, `Fighter1`, `SmallFighter1`, `QuadVTOL1` …; for rotorcraft add `-Altitude 300 -Speed 20`). `-Ground` runs the other scenario instead: the aircraft comes out of a hangar the way the game spawns it, and the F5 view is checked before, during and after the cockpit start-up sequence. `-Hud` runs the HUD checks instead: the three settings of the game's weapons display in the cockpit and in the F5 view, the gun reticle with every HUD layout, and the gun hit markers.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\ingame\run-ingame.ps1
@@ -198,6 +199,14 @@ Using the predicted attitude acts as built-in damping: when the aircraft is alre
 | `tests/data/` | Flight records used for calibration and replay |
 
 ## Changelog
+
+**1.5.1** — F5 view HUD fixes. Needs game 0.35 or later.
+
+- **EW-25: flight data in the F5 view.** Speed, angle of attack, Mach and g, climb rate and altitude, fuel, throttle and nozzle angle were missing in the F5 view. The game's classic-HUD layout for the EW-25 sits half a screen away from the HUD centre, so the whole set ended up beyond the top-right corner of the screen (it goes unnoticed in the game itself, where the cockpit HUD draws these blocks). The F5 view now holds such a block set on the HUD centre, as on every other aircraft, and puts it back when the view ends. Modded aircraft built on the EW-25 get the same treatment.
+- **Selected weapon in the F5 view.** The game's HUD setting for the weapons display has three positions: on the HUD, in the top-right corner panel (the default), or hidden. "On the HUD" means the cockpit HUD, which the game draws only in the cockpit view, so with that choice the F5 view showed neither the selected weapon nor the countermeasures. The F5 view now switches the corner panel on for as long as it lasts. With the display set to hidden it stays hidden.
+- **No nose cross while a gun is selected.** The game's translucent gun reticle marks where the gun — the nose — points, and the mod's green nose cross sat on top of it. With a gun selected the cross is no longer drawn (with the gear down the game shows its own nose symbol instead of the reticle). Other weapons: as before.
+- **Gun hit markers and the hit sound in the F5 view.** The game's classic HUD, which the F5 view uses, marks a gun hit on the target and plays the hit sound only in the cockpit view; the F5 view now gets both (the classic HUD's marker, the same sound, the same "show hit markers" game setting). With `ThirdPersonGameHud` off the F5 view has no game HUD and therefore no marker; the sound still plays. Other outside views are unchanged.
+- In-game test: `-Hud` runs the HUD checks (where each aircraft's HUD blocks sit, the three weapons-display settings in the cockpit and in the F5 view, the gun reticle in every HUD layout, hit markers).
 
 **1.5.0** — Game 0.35 (Unity 6). Needs game 0.35 or later.
 

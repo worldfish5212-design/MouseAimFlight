@@ -27,7 +27,7 @@ namespace MafProbe
         private string outDir;
         private string wantAircraft = "Multirole1";
         private float altitude = 2500f, speed = 220f, stockSeconds = 0f, throttle = -1f;
-        private bool ground;
+        private bool ground, hudCheck, hitBurst;
         private StreamWriter log;
         private int exceptions;
         private Type mcType, settingsType;
@@ -56,6 +56,7 @@ namespace MafProbe
                 else if (k == "stockSeconds") stockSeconds = float.Parse(v, CultureInfo.InvariantCulture);
                 else if (k == "throttle") throttle = float.Parse(v, CultureInfo.InvariantCulture);
                 else if (k == "ground") ground = v == "1";
+                else if (k == "hud") hudCheck = v == "1";
             }
             Directory.CreateDirectory(outDir);
             log = new StreamWriter(Path.Combine(outDir, "probe.log"), false);
@@ -78,6 +79,12 @@ namespace MafProbe
         // The player's throttle is a value the game keeps in the pilot's player state (keys move it up and down).
         private void Hold()
         {
+            if (hitBurst && aircraft != null && SceneSingleton<CombatHUD>.i != null)
+            {
+                // what a bullet hit reports on the classic HUD, here on a spot 300 m ahead of the own aircraft
+                try { SceneSingleton<CombatHUD>.i.DisplayHit(aircraft.GlobalPosition() + aircraft.cockpit.xform.forward * 300f, aircraft); }
+                catch (Exception e) { hitBurst = false; Msg("DisplayHit failed: " + e); }
+            }
             if (!holdThrottle || aircraft == null || throttle < 0f) return;
             try
             {
@@ -227,6 +234,252 @@ namespace MafProbe
         }
 
         private static IEnumerator Wait(float s) { yield return new WaitForSeconds(s); }
+
+        private static string HierarchyPath(Transform t)
+        {
+            string s = t.name;
+            int n = 0;
+            while (t.parent != null && n++ < 12) { t = t.parent; s = t.name + "/" + s; }
+            return s;
+        }
+
+        /// <summary>Every HUD "app" of the game (speed, altitude, fuel, throttle ... blocks), classic and cockpit.</summary>
+        private void DumpHudApps(string tag)
+        {
+            Msg("HUD apps, " + tag + ":");
+            foreach (HUDApp a in Resources.FindObjectsOfTypeAll<HUDApp>())
+            {
+                if (a == null || a.gameObject.scene.name == null) continue;
+                Vector3 p = a.transform.position;
+                Msg("  classic " + a.GetType().Name + " type=" + AccessTools.Field(typeof(HUDApp), "type").GetValue(a) +
+                    " self=" + a.gameObject.activeSelf + " shown=" + a.gameObject.activeInHierarchy + " enabled=" + a.enabled +
+                    " pos=(" + p.x.ToString("0") + "," + p.y.ToString("0") + "," + p.z.ToString("0") + ") " + HierarchyPath(a.transform));
+            }
+            PhysicalHUDAppManager pm = SceneSingleton<PhysicalHUDAppManager>.i;
+            foreach (PhysicalHUDApp a in Resources.FindObjectsOfTypeAll<PhysicalHUDApp>())
+            {
+                if (a == null || a.gameObject.scene.name == null) continue;
+                string legacy = "?";
+                try { legacy = a.LegacyAppType != null ? a.LegacyAppType.Name : "none"; } catch (Exception) { }
+                Msg("  cockpit " + a.GetType().Name + " for=" + legacy + " self=" + a.gameObject.activeSelf + " shown=" + a.gameObject.activeInHierarchy +
+                    " ready=" + a.IsReadyAndActive + " " + HierarchyPath(a.transform));
+            }
+            HUDAppManager hm0 = SceneSingleton<HUDAppManager>.i;
+            if (hm0 != null)
+            {
+                Transform t = hm0.transform;
+                for (int i = 0; i < 4 && t != null; i++, t = t.parent) Msg("  layout " + RectInfo(t));
+                foreach (Transform ch in hm0.transform)
+                    if (ch.name == "speedGauge" || ch.name == "Altitude" || ch.name == "fuelGauge" || ch.name == "WeaponIndicator") Msg("  layout " + RectInfo(ch));
+            }
+            HUDAppManager hm = SceneSingleton<HUDAppManager>.i;
+            Msg("  managers: classic=" + (hm != null ? HierarchyPath(hm.transform) + " shown=" + hm.gameObject.activeInHierarchy : "none") +
+                " cockpit=" + (pm != null ? HierarchyPath(pm.transform) + " shown=" + pm.gameObject.activeInHierarchy : "none"));
+        }
+
+        private static string RectInfo(Transform t)
+        {
+            RectTransform r = t as RectTransform;
+            string s = t.name + " pos=" + t.position.ToString("0") + " local=" + t.localPosition.ToString("0") + " scale=" + t.lossyScale.ToString("0.00");
+            if (r != null)
+                s += " anchored=" + r.anchoredPosition.ToString("0") + " anchors=" + r.anchorMin.ToString("0.00") + ".." + r.anchorMax.ToString("0.00") +
+                     " pivot=" + r.pivot.ToString("0.00") + " size=" + r.rect.size.ToString("0");
+            Canvas c = t.GetComponent<Canvas>();
+            if (c != null) s += " canvas=" + c.renderMode + " scaleFactor=" + c.scaleFactor.ToString("0.00") + " enabled=" + c.enabled;
+            return s;
+        }
+
+        /// <summary>What shows the selected weapon, and which weapon symbol the game draws.</summary>
+        private string WeaponHud(string tag)
+        {
+            CombatHUD ch = SceneSingleton<CombatHUD>.i;
+            FlightHud fh = SceneSingleton<FlightHud>.i;
+            string s = tag + ": hudWeapons=" + PlayerSettings.hudWeapons;
+            if (ch == null) return s + " (no CombatHUD)";
+            GameObject panel = AccessTools.Field(typeof(CombatHUD), "topRightPanel").GetValue(ch) as GameObject;
+            s += " cornerPanel=" + (panel == null ? "null" : panel.activeSelf + "/" + panel.activeInHierarchy);
+            HUDWeaponState ws = AccessTools.Field(typeof(CombatHUD), "weaponState").GetValue(ch) as HUDWeaponState;
+            s += " weaponState=" + (ws == null ? "null" : ws.GetType().Name);
+            if (ws != null)
+            {
+                BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                FieldInfo bf = ws.GetType().GetField("boresight", any) ?? ws.GetType().GetField("boresightCrosshair", any);
+                object b = bf != null ? bf.GetValue(ws) : null;
+                Behaviour bb = b as Behaviour; Renderer br = b as Renderer;
+                if (bb != null) s += " gunReticle=" + bb.enabled + "/" + bb.isActiveAndEnabled + " at " + bb.transform.position.ToString("0");
+                else if (br != null) s += " gunReticle(3D)=" + br.enabled + "/" + br.gameObject.activeInHierarchy;
+            }
+            if (fh != null && fh.waterline != null) s += " waterline=" + fh.waterline.enabled + " at " + fh.waterline.transform.position.ToString("0");
+            WeaponStation st = aircraft != null && aircraft.weaponManager != null ? aircraft.weaponManager.currentWeaponStation : null;
+            s += " station=" + (st == null || st.WeaponInfo == null ? "none" : st.WeaponInfo.shortName + " boresight=" + st.WeaponInfo.boresight + " turret=" + st.HasTurret());
+            s += " gear=" + (aircraft != null && aircraft.gearDeployed);
+            return s;
+        }
+
+        private static int ActiveHitMarkers()
+        {
+            CombatHUD ch = SceneSingleton<CombatHUD>.i;
+            System.Collections.IList list = ch != null ? AccessTools.Field(typeof(CombatHUD), "hitMarkers").GetValue(ch) as System.Collections.IList : null;
+            if (list == null) return -1;
+            int n = 0;
+            foreach (object m in list)
+            {
+                GameObject g = m != null ? AccessTools.Field(m.GetType(), "marker").GetValue(m) as GameObject : null;
+                if (g != null && g.activeInHierarchy) n++;
+            }
+            return n;
+        }
+
+        /// <summary>Reports hits for a moment and says whether the classic HUD marked them and reached its sound call.</summary>
+        private IEnumerator HitCheck(string tag, string shot)
+        {
+            CombatHUD ch = SceneSingleton<CombatHUD>.i;
+            FieldInfo last = AccessTools.Field(typeof(CombatHUD), "lastHitMarker");
+            float before = (float)last.GetValue(ch);
+            hitBurst = true;
+            yield return Wait(0.3f);
+            int shown = ActiveHitMarkers();
+            if (shot != null) yield return Shot(shot);
+            hitBurst = false;
+            float after = (float)last.GetValue(ch);
+            Msg("hit markers, " + tag + ": shown=" + shown + " soundCallReached=" + (after > before) + " setting=" + PlayerSettings.showHitMarkers);
+            yield return Wait(0.5f);
+        }
+
+        private void ApplyWeaponsSetting(int v)
+        {
+            PlayerSettings.hudWeapons = v;   // the static only: nothing is written to the saved settings
+            object ev = AccessTools.Field(typeof(PlayerSettings), "OnApplyOptions").GetValue(null);
+            AccessTools.Method(ev.GetType(), "Invoke").Invoke(ev, null);
+        }
+
+        /// <summary>
+        /// HUD checks: where each aircraft's classic HUD blocks sit, the three "weapons display" settings in the
+        /// cockpit and in the F5 view, and the gun reticle with the mod's nose cross in every HUD layout.
+        /// </summary>
+        private IEnumerator HudScenario(CameraStateManager cam)
+        {
+            foreach (AircraftDefinition d in Resources.FindObjectsOfTypeAll<AircraftDefinition>())
+            {
+                if (d == null || d.aircraftParameters == null) continue;
+                GameObject p = d.aircraftParameters.HUDExtras;
+                Msg("extras prefab of " + (d.unitPrefab != null ? d.unitPrefab.name : d.name) + ": " + (p == null ? "none" : RectInfo(p.transform)) +
+                    " cockpitExtras=" + (d.aircraftParameters.physicalHUDExtras != null));
+                if (p == null) continue;
+                // the block list the game works from, and every block of the prefab: listed or not, on or off, where
+                HUDAppManager pm = p.GetComponent<HUDAppManager>();
+                HUDApp[] listed = pm != null ? AccessTools.Field(typeof(HUDAppManager), "apps").GetValue(pm) as HUDApp[] : null;
+                string blocks = "  blocks (manager on root=" + (pm != null) + ", listed=" + (listed == null ? -1 : listed.Length) + "):";
+                foreach (HUDApp a in p.GetComponentsInChildren<HUDApp>(true))
+                {
+                    RectTransform art = a.transform as RectTransform;
+                    bool inList = listed != null && Array.IndexOf(listed, a) >= 0;
+                    blocks += " " + a.GetType().Name + (inList ? "" : "[unlisted]") + (a.gameObject.activeSelf ? "" : "[off]") +
+                              (art != null ? art.anchoredPosition.ToString("0") : "(no rect)");
+                }
+                Msg(blocks);
+            }
+            foreach (HUDSettings hs in Resources.FindObjectsOfTypeAll<HUDSettings>())
+            {
+                UnityEngine.UI.Slider sl = AccessTools.Field(typeof(HUDSettings), "HUDWeaponsSlider").GetValue(hs) as UnityEngine.UI.Slider;
+                if (sl != null) Msg("weapons display slider: min=" + sl.minValue + " max=" + sl.maxValue + " value=" + sl.value + " whole=" + sl.wholeNumbers);
+            }
+            HUDAppManager hm = SceneSingleton<HUDAppManager>.i;
+            if (hm != null)
+            {
+                HUDApp[] apps = AccessTools.Field(typeof(HUDAppManager), "apps").GetValue(hm) as HUDApp[];
+                string names = "";
+                if (apps != null) foreach (HUDApp a in apps) names += (a == null ? "null" : a.name) + " ";
+                Msg("classic block list: " + names);
+            }
+            try { aircraft.SetGear(false); } catch (Exception e) { Msg("SetGear failed: " + e.Message); }
+            Vector3 ahead = Vector3.ProjectOnPlane(aircraft.cockpit.xform.forward, Vector3.up).normalized;
+            SetF("AimDir", ahead);
+            SetF("LookDir", ahead);
+            SetF("InstructorOn", true);
+            yield return Wait(4f);
+            int saved = PlayerSettings.hudWeapons;
+            int[] values = new int[] { 1, 0, 2 };
+            foreach (int w in values)
+            {
+                ApplyWeaponsSetting(w);
+                yield return Wait(1f);
+                Msg(WeaponHud("cockpit"));
+                yield return Shot("cockpit_weapons" + w);
+                Call("EnterWtView", cam, aircraft);
+                yield return Wait(2f);
+                Msg(State("F5, weapons display " + w));
+                Msg(WeaponHud("F5"));
+                if (w == 1) DumpHudApps("F5 view");
+                yield return Shot("f5_weapons" + w);
+                Call("ExitWtView", cam, F("returnState"));
+                yield return Wait(1.5f);
+                Msg(WeaponHud("cockpit again"));
+            }
+            ApplyWeaponsSetting(saved);
+            yield return Wait(0.5f);
+
+            // ---- the gun
+            WeaponManager wm = aircraft.weaponManager;
+            for (int i = 0; i < 16 && wm != null; i++)
+            {
+                WeaponStation st = wm.currentWeaponStation;
+                if (st != null && st.WeaponInfo != null && st.WeaponInfo.boresight && !st.HasTurret()) break;
+                wm.NextWeaponStation();
+                yield return null;
+            }
+            yield return Wait(1f);
+            Msg(WeaponHud("cockpit, gun"));
+            yield return Shot("cockpit_gun");
+            Call("EnterWtView", cam, aircraft);
+            yield return Wait(2f);
+            Msg(WeaponHud("F5 fixed, gun, level"));
+            yield return Shot("f5_gun_fixed_level");
+            SetF("AimDir", (Quaternion.AngleAxis(50f, Vector3.up) * ahead + Vector3.up * 0.1f).normalized);
+            yield return Wait(2.5f);
+            Msg(WeaponHud("F5 fixed, gun, turning"));
+            yield return Shot("f5_gun_fixed_turning");
+            SetCfg("ThirdPersonHudLayout", "Upright");
+            yield return Wait(1f);
+            yield return Shot("f5_gun_upright");
+            SetCfg("ThirdPersonHudLayout", "Stock");
+            yield return Wait(1f);
+            yield return Shot("f5_gun_stock_layout");
+            SetCfg("ThirdPersonHudLayout", "Fixed");
+            try { aircraft.SetGear(true); } catch (Exception e) { Msg("SetGear failed: " + e.Message); }
+            yield return Wait(3f);
+            Msg(WeaponHud("F5 fixed, gun, gear down"));
+            yield return Shot("f5_gun_gear_down");
+            try { aircraft.SetGear(false); } catch (Exception e) { Msg("SetGear failed: " + e.Message); }
+            // another weapon again: the nose cross must come back
+            if (wm != null) wm.NextWeaponStation();
+            yield return Wait(2.5f);
+            Msg(WeaponHud("F5 fixed, next weapon"));
+            yield return Shot("f5_next_weapon");
+            // ---- gun hit markers and the hit sound: the mod's view, then what the game itself does elsewhere
+            IEnumerator hits = HitCheck("F5 view (expect markers and sound)", "f5_hit_marker");
+            while (hits.MoveNext()) yield return hits.Current;
+            Call("ExitWtView", cam, F("returnState"));
+            yield return Wait(1.5f);
+            HUDModeManager modes = SceneSingleton<HUDModeManager>.i;
+            if (modes != null)
+            {
+                modes.SetMode(HUDMode.LegacyCanvas);   // the classic HUD by the game's own call, the mod's view off
+                yield return Wait(1f);
+                hits = HitCheck("cockpit, classic HUD (stock: markers and sound)", "cockpit_classic_hit_marker");
+                while (hits.MoveNext()) yield return hits.Current;
+                cam.SwitchState(cam.chaseState);
+                yield return Wait(1.5f);
+                hits = HitCheck("stock chase view, classic HUD (stock: nothing)", null);
+                while (hits.MoveNext()) yield return hits.Current;
+                cam.SwitchState(cam.cockpitState);
+                yield return Wait(1f);
+                modes.SetMode(HUDMode.Physical3D);
+                yield return Wait(1f);
+            }
+            Msg(State("end of the HUD checks"));
+            SetF("InstructorOn", false);
+        }
 
         private static string CockpitHudObjects()
         {
@@ -396,6 +649,12 @@ namespace MafProbe
             yield return Wait(1f);
             Msg(State("spawned, stock controls"));
             Msg("health after spawn: " + Health());
+            if (hudCheck)
+            {
+                IEnumerator h = HudScenario(cam);
+                while (h.MoveNext()) yield return h.Current;
+                yield break;
+            }
             if (ground)
             {
                 IEnumerator g = GroundScenario(cam);

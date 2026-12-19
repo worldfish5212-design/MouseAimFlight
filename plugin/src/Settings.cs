@@ -113,7 +113,7 @@ namespace MouseAimFlight
             ThirdPersonGameHud = c.Bind(V, "ThirdPersonGameHud", true,
                 "第三人称视角里显示游戏自己的飞行 HUD（高度、速度、过载、航向、武器与弹药、对抗措施与数量、告警、目标框等）。游戏 0.35 起默认的座舱投影 HUD 只在座舱视角里绘制，所以进入本视角时会自动切到游戏的经典屏幕 HUD，退出时切回；关掉本项则不切换，本视角里也就没有游戏 HUD。在地面出生后要等座舱开机流程（第一次动油门时开始）走完，本视角里才会出现游戏 HUD。");
             ThirdPersonHudLayout = c.Bind(V, "ThirdPersonHudLayout", HudLayout.Fixed,
-                "第三人称视角里游戏 HUD 的摆放。Fixed = 固定在屏幕中央且始终正立（机动时也看得清；游戏的机头符号隐藏，改由模组的机头十字标出机头）；Upright = 跟随机头位置但不随飞机滚转；Stock = 与游戏一致（跟随机头并随飞机滚转）。");
+                "第三人称视角里游戏 HUD 的摆放。Fixed = 固定在屏幕中央且始终正立（机动时也看得清；游戏的机头符号隐藏，改由模组的机头十字标出机头；选中机炮时不画机头十字，由游戏的机炮准星标出机头）；Upright = 跟随机头位置但不随飞机滚转；Stock = 与游戏一致（跟随机头并随飞机滚转）。");
             ThirdPersonGEffects = c.Bind(V, "ThirdPersonGEffects", true,
                 "第三人称视角里也显示游戏座舱里的过载效果：过载过大、血压下降时画面逐渐变暗、视野收窄、褪色、声音发闷，而不是毫无预兆地突然黑屏。");
             ThirdPersonMinimap = c.Bind(V, "ThirdPersonMinimap", true,
@@ -145,7 +145,7 @@ namespace MouseAimFlight
 
             ShowMarkers = c.Bind(H, "ShowMarkers", true, "显示瞄准圈（你要飞去的方向）和机头十字（飞机当前指向）。");
             NoseCrossWithGameHud = c.Bind(H, "NoseCrossWithGameHud", false,
-                "游戏 HUD 显示时也画机头十字。默认不画：游戏 HUD 的中心（水线符号）已经标出机头方向。第三人称 HUD 为 Fixed 布局时水线符号隐藏，机头十字总会画出。");
+                "游戏 HUD 显示时也画机头十字。默认不画：游戏 HUD 的中心（水线符号）已经标出机头方向。第三人称 HUD 为 Fixed 布局时水线符号隐藏，机头十字总会画出。选中机炮时例外（本项打开时也一样）：游戏的机炮准星已经标出机头，机头十字不画，免得把它挡住。");
             ShowStatus = c.Bind(H, "ShowStatus", true, "显示状态：飞控模式 / 视角 / 自由视角 / 固定视角 / 手动接管 / 防撞地。");
             StatusCorner = c.Bind(H, "StatusCorner", ScreenCorner.BottomLeft, "状态文字所在的屏幕角落。");
             MarkerScale = F(c, H, "MarkerScale", 1f, 0.5f, 3f, "标记大小倍数（按 1080p 计）。");

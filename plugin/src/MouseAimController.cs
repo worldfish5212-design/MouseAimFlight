@@ -55,6 +55,15 @@ namespace MouseAimFlight
         private HUDModeManager forcedHudManager;
         /// <summary>True only inside the mod's own HUDModeManager.SetMode call (mutes the game's side effects).</summary>
         public static bool SwitchingHudMode;
+        // The classic HUD's aircraft blocks, while the mod holds them on the HUD centre (see CentreHudBlocks).
+        private RectTransform hudBlocksMoved;
+        private Vector2 hudBlocksHome;
+        /// <summary>A block set further than this from the HUD centre (canvas units) is misplaced, not laid out.</summary>
+        private const float HudBlocksMaxOffset = 200f;
+        // The game's corner weapon panel, while the mod keeps it on in the third-person view (see ShowWeaponPanel).
+        private GameObject weaponPanelShown;
+        private static FieldInfo weaponStateField, weaponPanelField;
+        private static bool hudFieldsLooked;
 
         private bool aimInit, camInit, fpInit, chaseInit;
         private Quaternion camRot = Quaternion.identity;
@@ -140,6 +149,7 @@ namespace MouseAimFlight
                 FreeLook = false;
                 ViewLocked = false;
                 RestoreHudMode();
+                RestoreHudFixes();
                 return;
             }
             if (ac != Current)
@@ -169,7 +179,11 @@ namespace MouseAimFlight
 
             view = ViewFor(cam, ac);
             // safety net: the classic HUD is only for the third-person view, whatever route ended it
-            if (view != ViewKind.ThirdPerson) RestoreHudMode();
+            if (view != ViewKind.ThirdPerson)
+            {
+                RestoreHudMode();
+                RestoreHudFixes();
+            }
             if (view == ViewKind.None)
             {
                 FreeLook = false;
@@ -297,6 +311,7 @@ namespace MouseAimFlight
             WtView = false;
             if (target == null || target == cam.chaseState) target = cam.cockpitState;
             RestoreHudMode();
+            RestoreHudFixes();
             cam.SwitchState(target);
             if (target != cam.cockpitState && !mapWasActive && SceneSingleton<DynamicMap>.i != null && !DynamicMap.mapMaximized)
                 DynamicMap.EnableCanvas(false);
@@ -319,7 +334,11 @@ namespace MouseAimFlight
         /// <summary>CameraStateManager.SwitchState prefix: the game's own HUD is back before the next view starts.</summary>
         public void BeforeCameraSwitch(CameraStateManager cam, CameraBaseState state)
         {
-            if (cam != null && state != cam.chaseState) RestoreHudMode();
+            if (cam != null && state != cam.chaseState)
+            {
+                RestoreHudMode();
+                RestoreHudFixes();
+            }
         }
 
         /// <summary>CameraStateManager.SwitchState postfix: leaving the chase state by any route ends the view.</summary>
@@ -346,7 +365,11 @@ namespace MouseAimFlight
             if (GameplayUI.UIHidden) return; // "Hide UI" in the pause menu: the game switched its HUD off on purpose
             if (DynamicMap.mapMaximized) return;
             if (Settings.ThirdPersonGameHud.Value && SceneSingleton<FlightHud>.i != null && !FlightHudCanvasActive())
+            {
                 FlightHud.EnableCanvas(true);
+                // EnableCanvas re-applies the game's HUD settings, the corner weapon panel's among them
+                if ((object)weaponPanelShown != null) ShowWeaponPanel();
+            }
             DynamicMap map = SceneSingleton<DynamicMap>.i;
             if (Settings.ThirdPersonMinimap.Value && map != null && !map.gameObject.activeSelf)
                 DynamicMap.EnableCanvas(true);
@@ -409,6 +432,7 @@ namespace MouseAimFlight
         private void OnDestroy()
         {
             RestoreHudMode();
+            RestoreHudFixes();
         }
 
         /// <summary>
@@ -421,6 +445,13 @@ namespace MouseAimFlight
         {
             bool inView = HudUprightInView();
             HudLayout layout = Settings.ThirdPersonHudLayout.Value;
+            // what the classic HUD lacks in an outside view, with every layout
+            if (WtViewDrawn() && center != null && hud.LegacyHUDVisible)
+            {
+                CentreHudBlocks(center);
+                ShowWeaponPanel();
+            }
+            else RestoreHudFixes();
             // nothing to lay out while the game keeps its classic flight symbols off (cockpit HUD mode)
             if (!inView || center == null || !hud.LegacyHUDVisible)
             {
@@ -463,6 +494,99 @@ namespace MouseAimFlight
             else RestoreWaterline();
             if (fpm != null) fpm.position = fpmPos;
             if (ladder != null) ladder.rotation = ladderRot;
+        }
+
+        /// <summary>
+        /// The classic HUD's aircraft blocks (speed, altitude, climb rate, fuel, throttle, nozzle ...) are one prefab
+        /// per aircraft, hung under the HUD centre and laid out around it. The EW-25's prefab root sits half a
+        /// 1920x1080 screen away from the centre (960, 540), so in the game's classic HUD the whole set is off the
+        /// top-right corner of the screen - never seen in the game itself, whose cockpit HUD draws these blocks.
+        /// While the third-person view shows the classic HUD such a root is held on the centre, where every other
+        /// aircraft has it; it goes back when the view ends.
+        /// </summary>
+        private void CentreHudBlocks(Transform center)
+        {
+            HUDAppManager apps = SceneSingleton<HUDAppManager>.i;
+            RectTransform root = apps != null ? apps.transform as RectTransform : null;
+            if ((object)hudBlocksMoved != null && hudBlocksMoved != root) RestoreHudBlocks();
+            if (root == null || root.parent != center) return;
+            if ((object)hudBlocksMoved == null)
+            {
+                if (root.anchoredPosition.sqrMagnitude < HudBlocksMaxOffset * HudBlocksMaxOffset) return;
+                hudBlocksMoved = root;
+                hudBlocksHome = root.anchoredPosition;
+            }
+            if (root.anchoredPosition != Vector2.zero) root.anchoredPosition = Vector2.zero;
+        }
+
+        private void RestoreHudBlocks()
+        {
+            if (hudBlocksMoved != null) hudBlocksMoved.anchoredPosition = hudBlocksHome;
+            hudBlocksMoved = null;
+        }
+
+        /// <summary>
+        /// The game's "weapons display" setting puts the selected weapon and the countermeasures on the cockpit HUD
+        /// (0), in the panel in the top-right corner (1, the default) or nowhere (2). The cockpit HUD is not drawn
+        /// in an outside view and the classic HUD has no weapon block of its own, so with the first choice the
+        /// third-person view showed no weapon at all. There the corner panel is switched on for as long as the
+        /// view shows the classic HUD; the game's own rule applies again when it ends.
+        /// </summary>
+        private void ShowWeaponPanel()
+        {
+            if (PlayerSettings.hudWeapons != 0)
+            {
+                RestoreWeaponPanel();
+                return;
+            }
+            CombatHUD ch = SceneSingleton<CombatHUD>.i;
+            LookUpHudFields();
+            GameObject panel = ch != null && weaponPanelField != null ? weaponPanelField.GetValue(ch) as GameObject : null;
+            if ((object)weaponPanelShown != null && weaponPanelShown != panel) RestoreWeaponPanel();
+            if (panel == null) return;
+            if (!panel.activeSelf)
+            {
+                panel.SetActive(true);
+                weaponPanelShown = panel;
+            }
+        }
+
+        private void RestoreWeaponPanel()
+        {
+            // as CombatHUD.RefreshSettings sets it
+            if (weaponPanelShown != null) weaponPanelShown.SetActive(PlayerSettings.hudWeapons == 1);
+            weaponPanelShown = null;
+        }
+
+        /// <summary>The game's private HUD fields the two checks above read; looked up once (a miss is logged by Harmony).</summary>
+        private static void LookUpHudFields()
+        {
+            if (hudFieldsLooked) return;
+            hudFieldsLooked = true;
+            weaponStateField = AccessTools.Field(typeof(CombatHUD), "weaponState");
+            weaponPanelField = AccessTools.Field(typeof(CombatHUD), "topRightPanel");
+        }
+
+        /// <summary>Undoes what the mod changed on the classic HUD for the third-person view.</summary>
+        private void RestoreHudFixes()
+        {
+            RestoreHudBlocks();
+            RestoreWeaponPanel();
+        }
+
+        /// <summary>
+        /// True while a gun is the selected weapon and the game draws its gun reticle for it (on the classic HUD or
+        /// on the cockpit HUD). The reticle marks where the gun points - the nose - and with the gear down the game
+        /// shows its nose symbol in its place.
+        /// </summary>
+        private static bool GameGunReticleShown()
+        {
+            CombatHUD ch = SceneSingleton<CombatHUD>.i;
+            if (ch == null) return false;
+            LookUpHudFields();
+            HUDWeaponState ws = weaponStateField != null ? weaponStateField.GetValue(ch) as HUDWeaponState : null;
+            if (ws == null || !ws.isActiveAndEnabled) return false;
+            return ws is HUDBoresightState || ws is PhysicalHUDBoresightState;
         }
 
         private void RestoreWaterline()
@@ -1155,11 +1279,26 @@ namespace MouseAimFlight
             MarkDrawn(ViewKind.ThirdPerson);
         }
 
+        /// <summary>True while the third-person view is the view on screen (this frame or the one before).</summary>
+        private bool WtViewDrawn()
+        {
+            return WtView && Current != null && drawnView == ViewKind.ThirdPerson && drawnFrame >= Time.frameCount - 1;
+        }
+
+        /// <summary>
+        /// CombatHUD.DisplayHit (see HitMarkerPatch): true while the third-person view is on screen, so that gun
+        /// hits are marked and heard there as they are in the cockpit. The game only reports hits to its classic
+        /// HUD while that HUD is the one in use, which in this view is the case whenever a game HUD is shown.
+        /// </summary>
+        public bool HitMarkersInView()
+        {
+            return WtViewDrawn();
+        }
+
         /// <summary>True while the game's HUD is shown upright in the third-person view (Fixed or Upright layout).</summary>
         private bool HudUprightInView()
         {
-            return WtView && Current != null && drawnView == ViewKind.ThirdPerson && drawnFrame >= Time.frameCount - 1 &&
-                   Settings.ThirdPersonHudLayout.Value != HudLayout.Stock;
+            return WtViewDrawn() && Settings.ThirdPersonHudLayout.Value != HudLayout.Stock;
         }
 
         /// <summary>
@@ -1308,7 +1447,9 @@ namespace MouseAimFlight
                 bool hudVisible = GameFlightHudVisible();
                 // With the Fixed HUD layout the game's nose symbol is hidden, so the nose cross always marks the nose.
                 bool fixedHud = drawnView == ViewKind.ThirdPerson && hudVisible && Settings.ThirdPersonHudLayout.Value == HudLayout.Fixed;
-                if (fixedHud || (aimMode && (Settings.NoseCrossWithGameHud.Value || !hudVisible)))
+                // Not with a gun selected: the game's gun reticle is drawn on the nose and the cross would cover it.
+                bool gunReticle = hudVisible && GameGunReticleShown();
+                if (!gunReticle && (fixedHud || (aimMode && (Settings.NoseCrossWithGameHud.Value || !hudVisible))))
                     DrawCross(c, x.position + x.forward * MarkerDistance, 26f * s, noseColor);
                 if (aimMode)
                 {

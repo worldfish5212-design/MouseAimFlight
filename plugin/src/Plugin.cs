@@ -28,7 +28,7 @@ namespace MouseAimFlight
     {
         public const string PluginGuid = "mouseaim.flight.instructor";
         public const string PluginName = "Mouse Aim Flight";
-        public const string PluginVersion = "1.5.0";
+        public const string PluginVersion = "1.5.1";
 
         private void Awake()
         {
@@ -45,7 +45,7 @@ namespace MouseAimFlight
             Harmony harmony = new Harmony(PluginGuid);
             Type[] patches = { typeof(PlayerAxisControlsPatch), typeof(ChaseUpdatePatch), typeof(ChaseChangeStatePatch), typeof(CockpitUpdatePatch), typeof(SwitchStatePatch),
                                typeof(FlightHudUpdatePatch), typeof(CombatHudLateUpdatePatch), typeof(FuelGaugePatch), typeof(ThrottleGaugePatch), typeof(GlocPatch),
-                               typeof(HudModeMessagePatch), typeof(HudModeSoundPatch), typeof(HudModeOptionsPatch) };
+                               typeof(HudModeMessagePatch), typeof(HudModeSoundPatch), typeof(HudModeOptionsPatch), typeof(HitMarkerPatch) };
             int ok = 0;
             foreach (Type t in patches)
             {

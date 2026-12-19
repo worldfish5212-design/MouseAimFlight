@@ -15,6 +15,7 @@ param(
     [int]$StockSeconds = 0,
     [double]$Throttle = -1,
     [switch]$Ground,
+    [switch]$Hud,
     [int]$CloseAfter = 600,
     [string]$ModDll = ''
 )
@@ -53,7 +54,7 @@ if ($LASTEXITCODE -ne 0) { throw "csc (probe) failed with exit code $LASTEXITCOD
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $out = Join-Path $here "results\run_$stamp"
 New-Item -ItemType Directory -Force $out | Out-Null
-[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("ground=" + [int][bool]$Ground)))
+[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("ground=" + [int][bool]$Ground), ("hud=" + [int][bool]$Hud)))
 
 # what the run would otherwise change: Unity's own window settings and the recent-missions list
 $regKey = 'Software\Shockfront\NuclearOption'
