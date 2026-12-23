@@ -13,14 +13,20 @@
 //       turns the head along the aim.
 //   CameraStateManager.SwitchState                        ends the third-person view when the game switches away,
 //                                                         and gives the game its own HUD mode back first.
-//   FlightHud.Update                                      keeps the HUD upright (and centred) in the third-person view;
+//   FlightHud.Update                                      keeps the HUD upright (and centred) in the third-person view,
+//                                                         at the size set for it;
 //                                                         the prefix places the third-person camera first.
+//   PhysicalThreatDisplayOverlay.PlaceThreatList          the game's own panel sizes while the cockpit HUD copies the
+//                                                         place of its missile list from them.
 //   CombatHUD.LateUpdate                                  prefix: camera placed before the unit markers are drawn.
 //   FuelGauge / ThrottleGauge                             readings kept upright with the upright HUD.
 //   GLOC.SimulateGLOC                                     the cockpit's blackout effects in the third-person view.
 //   GameplayUI.GameMessage, SoundManager.PlayInterfaceOneShot, HUDOptions.AutomaticToggle
 //       muted only inside the mod's own HUD mode switch (MouseAimController.SetHudMode): no "HUD Mode" message,
 //       no weapon-switch sound and no reset of the HUD options each time the third-person view is toggled.
+//   PilotPlayerState.PlayerControls, GameplayUI.Update    while the HUD editor is open: no shot from any button, and Esc
+//                                                         closes the editor instead of opening the pause menu.
+//   NightVision.BlockToggle                               the night vision key works while the HUD editor is open.
 //   CombatHUD.DisplayHit                                  transpiler: the classic HUD's gun hit marker and hit
 //       sound, which the game gives in the cockpit view only, also in the mod's third-person view.
 // The orbit camera (the game's Switch View, L) is not patched.
@@ -146,12 +152,32 @@ namespace MouseAimFlight
             catch (Exception e) { mc.Fail("third-person camera (early)", e); }
         }
 
-        private static void Postfix(FlightHud __instance, Transform ___HUDCenter, GameObject ___pitchCompassCenter)
+        private static void Postfix(FlightHud __instance, Transform ___HUDCenter, UnityEngine.UI.RawImage ___compass, GameObject ___pitchCompassCenter)
         {
             MouseAimController mc = MouseAimController.I;
             if (mc == null) return;
-            try { mc.AdjustHud(__instance, ___HUDCenter, ___pitchCompassCenter); }
+            try { mc.AdjustHud(__instance, ___HUDCenter, ___compass, ___pitchCompassCenter); }
             catch (Exception e) { mc.Fail("HUD layout", e); }
+        }
+    }
+
+    // The cockpit HUD lists incoming missiles where the classic HUD does: just above the minimap, in the minimap's panel.
+    // It works that place out once at the start and each time options are applied (the settings menu does so whenever it
+    // is closed), in every view. With the panel at the third-person view's size the list would sit too low or too high in
+    // the cockpit from then on.
+    [HarmonyPatch(typeof(NuclearOption.PhysicalHUD.PhysicalThreatDisplayOverlay), "PlaceThreatList")]
+    internal static class ThreatListPlacePatch
+    {
+        private static void Prefix() { Panels(true); }
+
+        private static void Finalizer() { Panels(false); }
+
+        private static void Panels(bool gameSize)
+        {
+            MouseAimController mc = MouseAimController.I;
+            if (mc == null) return;
+            try { mc.PanelsForGame(gameSize); }
+            catch (Exception e) { mc.Fail("HUD panel size", e); }
         }
     }
 
@@ -248,6 +274,55 @@ namespace MouseAimFlight
     internal static class HudModeOptionsPatch
     {
         private static bool Prefix() { return !MouseAimController.SwitchingHudMode; }
+    }
+
+    // PilotPlayerState.PlayerControls fires on
+    //     GetButton("Fire") && !(PlayerSettings.menuWeaponSafety && Cursor.visible)
+    // The setting ("weapon safety in menus") is the player's; while the HUD is arranged it counts as on. Nothing else in
+    // this method reads it, and nothing else in flight.
+    [HarmonyPatch(typeof(PilotPlayerState), "PlayerControls")]
+    internal static class WeaponSafetyPatch
+    {
+        private static void Prefix(out bool __state)
+        {
+            MouseAimController mc = MouseAimController.I;
+            __state = mc != null && mc.EditorHoldsMouse && !PlayerSettings.menuWeaponSafety;
+            if (__state) PlayerSettings.menuWeaponSafety = true;
+        }
+
+        private static void Finalizer(bool __state)
+        {
+            if (__state) PlayerSettings.menuWeaponSafety = false;
+        }
+    }
+
+    // NightVision.Update switches on GetButtonDown("Night Vis") && !BlockToggle().
+    [HarmonyPatch(typeof(NightVision), "BlockToggle")]
+    internal static class NightVisionKeyPatch
+    {
+        private static void Postfix(ref bool __result)
+        {
+            MouseAimController mc = MouseAimController.I;
+            if (!__result || mc == null) return;
+            try { if (mc.NightVisionKeyWorks) __result = false; }
+            catch (Exception e) { mc.Fail("HUD editor", e); }
+        }
+    }
+
+    [HarmonyPatch(typeof(GameplayUI), "Update")]
+    internal static class PauseKeyPatch
+    {
+        private static bool Prefix()
+        {
+            MouseAimController mc = MouseAimController.I;
+            if (mc == null) return true;
+            try { return !mc.PauseKeyClosesEditor(); }
+            catch (Exception e)
+            {
+                mc.Fail("HUD editor", e);
+                return true;
+            }
+        }
     }
 
     // CombatHUD.DisplayHit - a bullet of the player's aircraft hit a unit: the classic HUD shows a hit marker on

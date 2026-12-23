@@ -7,6 +7,7 @@
 // only, so it tests the shipped DLL as it is.
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -22,17 +23,20 @@ namespace MafProbe
 {
     [BepInPlugin("mouseaim.flight.probe", "MAF Probe", "1.0.0")]
     [BepInDependency("mouseaim.flight.instructor")]
-    public sealed class MafProbePlugin : BaseUnityPlugin
+    public sealed partial class MafProbePlugin : BaseUnityPlugin
     {
         private string outDir;
         private string wantAircraft = "Multirole1";
         private float altitude = 2500f, speed = 220f, stockSeconds = 0f, throttle = -1f;
-        private bool ground, hudCheck, hitBurst;
+        private bool ground, hudCheck, sizeCheck, layoutCheck, holdCheck, hillCheck, realMouse, hitBurst;
+        private int screenHeight;       // 0: as the player's settings have it
         private StreamWriter log;
         private int exceptions;
         private Type mcType, settingsType;
         private Aircraft aircraft;
-        private bool holdThrottle;
+        private bool holdThrottle, closeThrottle;
+        private bool keepSpeed;         // the throttle keeps the speed given instead of its own value
+        private float throttleTrim = 0.25f;
         private int shot;
 
         private void Awake()
@@ -55,8 +59,23 @@ namespace MafProbe
                 else if (k == "speed") speed = float.Parse(v, CultureInfo.InvariantCulture);
                 else if (k == "stockSeconds") stockSeconds = float.Parse(v, CultureInfo.InvariantCulture);
                 else if (k == "throttle") throttle = float.Parse(v, CultureInfo.InvariantCulture);
+                else if (k == "keepSpeed") keepSpeed = v == "1";
                 else if (k == "ground") ground = v == "1";
                 else if (k == "hud") hudCheck = v == "1";
+                else if (k == "size") sizeCheck = v == "1";
+                else if (k == "layout") layoutCheck = v == "1";
+                else if (k == "hold") holdCheck = v == "1";
+                else if (k == "hills") hillCheck = v == "1";
+                else if (k == "swing") swingCheck = v == "1";
+                else if (k == "replay") replay = v;
+                else if (k == "heavy") heavy = v == "1";
+                else if (k == "rough") roughCheck = v == "1";
+                else if (k == "keep") keep = v;
+                else if (k == "texts") textCheck = v == "1";
+                else if (k == "language") language = v;
+                else if (k == "screen") int.TryParse(v, out screenHeight);
+                else if (k == "realMouse") realMouse = v == "1";
+                else if (k == "front") front = new IntPtr(long.Parse(v, CultureInfo.InvariantCulture));
             }
             Directory.CreateDirectory(outDir);
             log = new StreamWriter(Path.Combine(outDir, "probe.log"), false);
@@ -74,6 +93,27 @@ namespace MafProbe
             public MafProbePlugin Owner;
             private void Start() { StartCoroutine(Owner.Guarded()); }
             private void FixedUpdate() { Owner.Hold(); }
+            private void Update() { Owner.StayBehind(); }
+        }
+
+        private string keep = "";
+        private IntPtr front;           // the window somebody was working in when the test was started
+        private int gaveWay;
+
+        /// <summary>
+        /// Somebody may be working at the computer while a test runs: the window they were in comes back to the front as soon as
+        /// the game has pushed itself there, and the game is silent. Without the focus Unity shows the cursor in the game's
+        /// window whatever the game wants; here the game's word counts, as it does in front.
+        /// </summary>
+        private void StayBehind()
+        {
+            if (front == IntPtr.Zero) return;
+            if (AudioListener.volume > 0f) AudioListener.volume = 0f;
+            if (Application.isFocused)
+            {
+                if (gaveWay < 5 && Time.realtimeSinceStartup < 90f && GetForegroundWindow() != front && SetForegroundWindow(front)) gaveWay++;
+            }
+            else if (Cursor.visible && !CursorManager.Visible && !(settingsWindow != null && settingsWindow.DisplayingWindow)) Cursor.visible = false;
         }
 
         // The player's throttle is a value the game keeps in the pilot's player state (keys move it up and down).
@@ -85,12 +125,21 @@ namespace MafProbe
                 try { SceneSingleton<CombatHUD>.i.DisplayHit(aircraft.GlobalPosition() + aircraft.cockpit.xform.forward * 300f, aircraft); }
                 catch (Exception e) { hitBurst = false; Msg("DisplayHit failed: " + e); }
             }
-            if (!holdThrottle || aircraft == null || throttle < 0f) return;
+            if (fireGuns && aircraft != null) aircraft.weaponManager.FireGuns();
+            if (aircraft == null || !closeThrottle && (!holdThrottle || throttle < 0f && !keepSpeed)) return;
+            float set = !closeThrottle ? throttle : PlayerSettings.throttleUseNegative ? -1f : 0f;
+            if (keepSpeed && !closeThrottle && aircraft.CockpitRB() != null)
+            {
+                float missing = speed - aircraft.CockpitRB().linearVelocity.magnitude;
+                throttleTrim = Mathf.Clamp01(throttleTrim + missing * 0.004f * Time.fixedDeltaTime);
+                set = Mathf.Clamp01(throttleTrim + missing * 0.04f);
+                if (PlayerSettings.throttleUseNegative) set = set * 2f - 1f;
+            }
             try
             {
                 Pilot p = aircraft.pilots != null && aircraft.pilots.Length > 0 ? aircraft.pilots[0] : null;
                 if (p != null && p.playerState != null)
-                    AccessTools.Field(typeof(PilotPlayerState), "simulatedThrottle").SetValue(p.playerState, throttle);
+                    AccessTools.Field(typeof(PilotPlayerState), "simulatedThrottle").SetValue(p.playerState, set);
             }
             catch (Exception) { }
         }
@@ -489,19 +538,444 @@ namespace MafProbe
                    " HUDCenter=" + (hc != null ? hc.gameObject.activeSelf.ToString() : "none");
         }
 
+        // ------------------------------------------------------------------ size settings and free-look sensitivity
+
+        private sealed class HudPart
+        {
+            public string Name;
+            public bool Panel;          // a corner panel (ThirdPersonPanelScale), else flight data (ThirdPersonHudScale)
+            public RectTransform T;
+            public Vector2 Pos;         // as the game has it, noted in the cockpit
+            public Vector3 Scale;
+        }
+
+        private void AddPart(List<HudPart> parts, string name, bool panel, Transform t)
+        {
+            RectTransform r = t as RectTransform;
+            if (r == null)
+            {
+                Msg("FAIL: HUD part " + name + " not found");
+                return;
+            }
+            parts.Add(new HudPart { Name = name, Panel = panel, T = r, Pos = r.anchoredPosition, Scale = r.localScale });
+        }
+
+        private List<HudPart> HudParts()
+        {
+            FlightHud fh = SceneSingleton<FlightHud>.i;
+            List<HudPart> parts = new List<HudPart>();
+            AddPart(parts, "blocks", false, SceneSingleton<HUDAppManager>.i != null ? SceneSingleton<HUDAppManager>.i.transform : null);
+            AddPart(parts, "compass", false, ((Component)AccessTools.Field(typeof(FlightHud), "compass").GetValue(fh)).transform);
+            AddPart(parts, "ladder", false, ((GameObject)AccessTools.Field(typeof(FlightHud), "pitchCompassCenter").GetValue(fh)).transform);
+            AddPart(parts, "report", false, SceneSingleton<AircraftActionsReport>.i != null ? SceneSingleton<AircraftActionsReport>.i.transform : null);
+            AddPart(parts, "weaponPanel", true, ((GameObject)AccessTools.Field(typeof(CombatHUD), "topRightPanel").GetValue(SceneSingleton<CombatHUD>.i)).transform);
+            AddPart(parts, "mapPanel", true, ((Transform)AccessTools.Field(typeof(DynamicMap), "hudMapAnchor").GetValue(SceneSingleton<DynamicMap>.i)).parent);
+            AddPart(parts, "statusPanel", true, fh.statusAnchor);
+            return parts;
+        }
+
+        /// <summary>The part of the screen the visible graphics below a transform cover, in pixels (y up).</summary>
+        private static string DrawnRect(Transform t)
+        {
+            bool any = false;
+            float x0 = 0f, x1 = 0f, y0 = 0f, y1 = 0f;
+            foreach (UnityEngine.UI.Graphic g in t.GetComponentsInChildren<UnityEngine.UI.Graphic>(false))
+            {
+                // not the map picture (far larger than its frame) nor what is faded out
+                if (!g.isActiveAndEnabled || g.color.a < 0.02f || g.GetComponentInParent<DynamicMap>() != null) continue;
+                Vector3 a = g.rectTransform.TransformPoint(g.rectTransform.rect.min), b = g.rectTransform.TransformPoint(g.rectTransform.rect.max);
+                float l = Mathf.Min(a.x, b.x), r = Mathf.Max(a.x, b.x), d = Mathf.Min(a.y, b.y), u = Mathf.Max(a.y, b.y);
+                x0 = any ? Mathf.Min(x0, l) : l; x1 = any ? Mathf.Max(x1, r) : r;
+                y0 = any ? Mathf.Min(y0, d) : d; y1 = any ? Mathf.Max(y1, u) : u;
+                any = true;
+            }
+            return any ? "[" + x0.ToString("0") + ".." + x1.ToString("0") + " x " + y0.ToString("0") + ".." + y1.ToString("0") + "]" : "[-]";
+        }
+
+        private static bool CompassPart(HudPart p) { return p.Name == "compass"; }
+
+        /// <summary>
+        /// The report lines above the heading tape, or as high as the screen allows. With the HUD on the nose (layouts
+        /// Upright and Stock) the tape goes where the nose goes, the lines do not follow.
+        /// </summary>
+        private static bool ReportClear(RectTransform report, RectTransform tape)
+        {
+            Vector3[] r = new Vector3[4], t = new Vector3[4];
+            report.GetWorldCorners(r);
+            tape.GetWorldCorners(t);
+            if (r[1].y > Screen.height + 0.5f) return false;
+            bool centred = Mathf.Abs(tape.parent.position.y - Screen.height * 0.5f) < 1f;
+            return !centred || r[0].y >= t[1].y || r[1].y > Screen.height * 0.99f;
+        }
+
+        /// <summary>Every part at the size asked for (and, about its centre or corner, in the right place)?</summary>
+        private string CheckSizes(string tag, List<HudPart> parts, float data, float panels, bool inView)
+        {
+            int wrong = 0;
+            string s = "";
+            foreach (HudPart p in parts)
+            {
+                if (p.T == null) { wrong++; s += " " + p.Name + "=GONE"; continue; }
+                float k = p.Panel ? panels : data;
+                // the EW-25's block set: half a screen off in the game, held on the HUD centre in the mod's view
+                Vector2 home = inView && p.Name == "blocks" && p.Pos.magnitude > 200f ? Vector2.zero : p.Pos;
+                Vector2 off = p.T.anchoredPosition - home * k;
+                if (p.Name == "report")
+                {
+                    // the game's report lines keep their size and move up out of the way of a larger heading tape
+                    k = 1f;
+                    off = p.T.anchoredPosition - home;
+                    if (inView && data > 1f && ReportClear(p.T, parts.Find(CompassPart).T)) off.y = 0f;
+                }
+                Vector3 offScale = p.T.localScale - p.Scale * k;
+                bool ok = off.magnitude < 0.05f && offScale.magnitude < 0.001f;
+                if (!ok) wrong++;
+                s += " " + p.Name + (ok ? "=ok" : "=WRONG(off by " + off.ToString("0.0000") + ", scale by " + offScale.ToString("0.0000") + ")") + DrawnRect(p.T);
+            }
+            HUDWeaponState ws = AccessTools.Field(typeof(CombatHUD), "weaponState").GetValue(SceneSingleton<CombatHUD>.i) as HUDWeaponState;
+            string kind = ws != null ? ws.GetType().Name : "none";
+            s += " sight(" + kind + ")";
+            // the cockpit HUD's own weapon symbols are none of the mod's business
+            if (ws != null && !(ws is NuclearOption.PhysicalHUD.PhysicalHUDWeaponState))
+            {
+                // as the game makes it: HUDMissileState from the prefab MissileUI and so on
+                Transform prefab = ((GameObject)AccessTools.Field(typeof(CombatHUD), kind.Substring(3).Replace("State", "UI")).GetValue(SceneSingleton<CombatHUD>.i)).transform;
+                float size = ws.transform.lossyScale.x / SceneSingleton<FlightHud>.i.transform.lossyScale.x;     // with every parent's
+                bool made = Mathf.Abs(size - prefab.localScale.x * (ws is HUDSlingState ? data : 1f)) < 0.001f;
+                if (!made) wrong++;
+                s += (made ? "=ok" : "=WRONG") + " x" + size.ToString("0.00");
+                // the two weapon symbols with a fixed place among the flight data: they go with it
+                foreach (string name in new string[] { "hint", "RangeLadder" })
+                {
+                    if (!(ws is HUDMissileState || ws is HUDBoresightState && name == "hint")) continue;
+                    RectTransform now = ws.transform.Find(name) as RectTransform, was = prefab.Find(name) as RectTransform;
+                    if (now == null || was == null)
+                    {
+                        wrong++;
+                        s += " " + name + "=MISSING";
+                        continue;
+                    }
+                    Vector2 want = name == "hint" ? was.anchoredPosition * data : new Vector2(was.anchoredPosition.x * data, was.anchoredPosition.y);
+                    bool ok = (now.anchoredPosition - want).magnitude < 0.05f && (now.localScale - was.localScale * (name == "hint" ? data : 1f)).magnitude < 0.001f;
+                    if (!ok) wrong++;
+                    s += " " + name + (ok ? "=ok" : "=WRONG(" + now.anchoredPosition.ToString("0.0") + " x" + now.localScale.x.ToString("0.00") + ")");
+                }
+            }
+            return (wrong == 0 ? "PASS " : "FAIL ") + tag + " data=" + data.ToString("0.00") + " panels=" + panels.ToString("0.00") + ":" + s;
+        }
+
+        /// <summary>
+        /// The game's options applied (as when its settings are closed), and where the cockpit HUD then lists incoming
+        /// missiles: it copies the place from the classic HUD's list in the minimap's panel. Compared with the place it
+        /// had in the cockpit; the first call only notes that.
+        /// </summary>
+        private string MissileListCheck(string tag)
+        {
+            ApplyWeaponsSetting(PlayerSettings.hudWeapons);
+            PhysicalThreatDisplayOverlay o = PhysicalThreatDisplayOverlay.Instance;
+            Transform t = o != null ? AccessTools.Field(typeof(PhysicalThreatDisplayOverlay), "threatStackRoot").GetValue(o) as Transform : null;
+            if (t == null) return "FAIL " + tag + ": the cockpit HUD has no missile list";
+            Vector3 now = t.localPosition;
+            if (missileList == Vector3.zero) missileList = now;
+            float off = (now - missileList).magnitude / missileList.magnitude;
+            return (off < 0.002f ? "PASS " : "FAIL ") + tag + ": the cockpit HUD's missile list at " + now.ToString("0.000") + ", in the cockpit " + missileList.ToString("0.000");
+        }
+
+        private Vector3 missileList;
+
+        /// <summary>One weapon of every kind the game has symbols for, as far as the aircraft can carry them.</summary>
+        private Loadout VariedLoadout(GameObject prefab)
+        {
+            List<string> have = new List<string>();
+            Loadout loadout = new Loadout();
+            foreach (HardpointSet set in prefab.GetComponent<Aircraft>().weaponManager.hardpointSets)
+            {
+                WeaponMount pick = null;
+                string kind = "";
+                foreach (WeaponMount m in set.weaponOptions)
+                {
+                    if (m == null || m.info == null) continue;
+                    WeaponInfo w = m.info;
+                    string k = m.turret ? "turret" : w.boresight ? "gun" : w.bomb ? "bomb" : w.cargo || w.troops ? "cargo" : w.sling ? "sling" :
+                               w.laserGuided ? "laser-guided" : w.missile ? "missile" : "";
+                    if (pick == null || (kind.Length == 0 || have.Contains(kind)) && k.Length > 0 && !have.Contains(k)) { pick = m; kind = k; }
+                }
+                have.Add(kind);
+                loadout.mounts.Add(pick != null && pick.Cargo ? new Loadout.Mount(pick, new CargoLoad()) : new Loadout.Mount(pick));
+                Msg("  hardpoint " + set.name + ": " + (pick != null ? pick.name + " (" + kind + ")" : "empty"));
+            }
+            return loadout;
+        }
+
+        private void SetSizes(float data, float panels)
+        {
+            SetCfg("ThirdPersonHudScale", data.ToString(CultureInfo.InvariantCulture));
+            SetCfg("ThirdPersonPanelScale", panels.ToString(CultureInfo.InvariantCulture));
+        }
+
+        // The mouse and the keys of the mod and the game's keyboard are the probe's: the game's window comes to the front
+        // when it starts, and whoever is typing in another one at that moment would open the chat box or turn the aim.
+        private static bool simMouse, simFreeLook;      // so many degrees to the right in every frame; free-look key held down
+        private static KeyCode simKey;                  // pressed once
+        private static bool inputTaken;                 // a second mission in the same run: a key would be read twice, and the first one uses it up
+        private void TakeInput()
+        {
+            if (inputTaken) return;
+            inputTaken = true;
+            Harmony h = new Harmony("mafprobe.input");
+            foreach (string name in new string[] { "ReadMouse", "Held", "Pressed" })
+                h.Patch(AccessTools.Method(mcType, name), null, new HarmonyMethod(typeof(MafProbePlugin), name + "Postfix"));
+            Rewired.ReInput.controllers.Keyboard.enabled = false;
+        }
+
+        private static void ReadMousePostfix(ref bool __result, ref float dx, ref float dy)
+        {
+            dx = simMouse ? 2f : 0f;
+            dy = 0f;
+            if (simMouse) __result = true;
+        }
+
+        private static void HeldPostfix(ref bool __result) { __result = simFreeLook; }
+
+        private static void PressedPostfix(KeyboardShortcut k, ref bool __result)
+        {
+            __result = simKey != KeyCode.None && k.MainKey == simKey;
+            if (__result) simKey = KeyCode.None;
+        }
+
+        /// <summary>Ten frames of mouse (20 deg) with a free-look sensitivity: how far aim, look or look-around turn.</summary>
+        private IEnumerator TurnCheck(string tag, string field, float sensitivity, float expect)
+        {
+            SetCfg("FreeLookSensitivity", sensitivity.ToString(CultureInfo.InvariantCulture));
+            yield return null;
+            yield return null;
+            Vector3 dir = field == "lookYaw" ? Vector3.zero : (Vector3)F(field);
+            Vector3 aim = (Vector3)F("AimDir");
+            float yaw = (float)F("lookYaw");
+            simMouse = true;
+            for (int i = 0; i < 10; i++) yield return null;
+            simMouse = false;
+            float turned = field == "lookYaw" ? (float)F("lookYaw") - yaw : Vector3.Angle(dir, (Vector3)F(field));
+            float aimMoved = Vector3.Angle(aim, (Vector3)F("AimDir"));
+            bool ok = Mathf.Abs(turned - expect) < 0.05f * Mathf.Max(1f, expect) && (field == "AimDir" || aimMoved < 0.01f);
+            Msg((ok ? "PASS " : "FAIL ") + tag + ": free-look sensitivity " + sensitivity + ", 20 deg of mouse turned " + field + " by " + turned.ToString("0.0") +
+                " deg (expected " + expect.ToString("0.0") + "), the aim by " + aimMoved.ToString("0.0"));
+        }
+
+        private IEnumerator SizeScenario(CameraStateManager cam)
+        {
+            try { aircraft.SetGear(false); } catch (Exception e) { Msg("SetGear failed: " + e.Message); }
+            Vector3 ahead = Vector3.ProjectOnPlane(aircraft.cockpit.xform.forward, Vector3.up).normalized;
+            SetF("AimDir", ahead);
+            SetF("LookDir", ahead);
+            SetF("InstructorOn", true);
+            yield return Wait(3f);
+            List<HudPart> parts = HudParts();
+            foreach (HudPart p in parts) Msg("  part " + p.Name + ": " + RectInfo(p.T));
+            Msg(MissileListCheck("cockpit"));
+
+            // ---- sizes
+            Call("EnterWtView", cam, aircraft);
+            yield return Wait(1.5f);
+            Msg(CheckSizes("F5, defaults", parts, 1f, 1f, true));
+            Msg(MissileListCheck("F5, defaults, the game's options applied"));
+            yield return Shot("size_100");
+            float[][] sizes = new float[][] { new float[] { 0.7f, 0.7f }, new float[] { 1.5f, 1.5f }, new float[] { 0.5f, 0.5f }, new float[] { 0.7f, 1f }, new float[] { 1f, 0.7f } };
+            foreach (float[] z in sizes)
+            {
+                SetSizes(z[0], z[1]);
+                SceneSingleton<AircraftActionsReport>.i.ReportText("First line of a report of the game", 0.8f);
+                SceneSingleton<AircraftActionsReport>.i.ReportText("Second line", 0.8f);
+                yield return Wait(0.5f);
+                Msg(CheckSizes("F5", parts, z[0], z[1], true));
+                yield return Shot("size_" + (z[0] * 100f).ToString("0") + "_" + (z[1] * 100f).ToString("0"));
+            }
+            // as many report lines as the game shows, over the largest heading tapes
+            foreach (float z in new float[] { 1.25f, 1.4f, 1.5f })
+            {
+                SetSizes(z, 1f);
+                for (int i = 1; i <= 5; i++) SceneSingleton<AircraftActionsReport>.i.ReportText("Line " + i + " of a report of the game", 0.8f);
+                yield return Wait(0.5f);
+                Msg(CheckSizes("F5, five report lines", parts, z, 1f, true));
+                yield return Shot("report_5_lines_" + (z * 100f).ToString("0"));
+                yield return Wait(0.4f);
+            }
+            SetSizes(0.7f, 0.7f);
+            // a target near the nose, so that the weapon symbols have something to show; then every kind of sight
+            Unit target = null;
+            float best = 180f;
+            System.Collections.IDictionary markers = AccessTools.Field(typeof(CombatHUD), "markerLookup").GetValue(SceneSingleton<CombatHUD>.i) as System.Collections.IDictionary;
+            if (markers != null)
+                foreach (object o in markers.Keys)
+                {
+                    Unit u = o as Unit;
+                    if (u == null || u == aircraft) continue;
+                    float a = Vector3.Angle(ahead, u.transform.position - aircraft.transform.position);
+                    if (a < best) { best = a; target = u; }
+                }
+            if (target != null)
+            {
+                Msg("target " + target.name + " " + best.ToString("0") + " deg off, " + Vector3.Distance(target.transform.position, aircraft.transform.position).ToString("0") + " m");
+                SceneSingleton<CombatHUD>.i.SelectUnit(target);
+                SetF("AimDir", (target.transform.position - aircraft.transform.position).normalized);
+                yield return Wait(7f);
+            }
+            WeaponManager wm = aircraft.weaponManager;
+            List<string> seen = new List<string>();
+            for (int i = 0; i < 12 && wm != null; i++)
+            {
+                HUDWeaponState ws = AccessTools.Field(typeof(CombatHUD), "weaponState").GetValue(SceneSingleton<CombatHUD>.i) as HUDWeaponState;
+                string kind = ws != null ? ws.GetType().Name : "none";
+                if (!seen.Contains(kind))
+                {
+                    seen.Add(kind);
+                    foreach (float z in new float[] { 1f, 0.7f, 1.4f })
+                    {
+                        SetSizes(z, z);
+                        yield return Wait(0.3f);
+                        Msg(CheckSizes("F5, " + WeaponHud("sight"), parts, z, z, true));
+                        yield return Shot("sight_" + kind + "_" + (z * 100f).ToString("0"));
+                    }
+                }
+                wm.NextWeaponStation();
+                yield return Wait(0.3f);
+            }
+            SetSizes(0.7f, 0.7f);
+            yield return Wait(0.3f);
+            // ---- what refreshes or rebuilds the HUD, then the other layouts in a turn
+            Msg(MissileListCheck("F5 at 0.7, the game's options applied"));
+            Msg(CheckSizes("F5, the game's options applied, same frame", parts, 0.7f, 0.7f, true));
+            yield return Wait(0.3f);
+            Msg(CheckSizes("F5, the game's options applied", parts, 0.7f, 0.7f, true));
+            // the game's own HUD settings "Width" and "Height" move the corner panels in and out
+            float width = PlayerSettings.hmdWidth, height = PlayerSettings.hmdHeight;
+            PlayerSettings.hmdWidth = 1500f;
+            PlayerSettings.hmdHeight = 950f;
+            ApplyWeaponsSetting(PlayerSettings.hudWeapons);
+            yield return Wait(0.3f);
+            Msg(CheckSizes("F5, the game's HUD width and height at 1500 x 950", parts, 0.7f, 0.7f, true));
+            yield return Shot("game_width_height");
+            PlayerSettings.hmdWidth = width;
+            PlayerSettings.hmdHeight = height;
+            ApplyWeaponsSetting(PlayerSettings.hudWeapons);
+            yield return Wait(0.3f);
+            // other screen sizes and proportions (run-ingame.ps1 puts Unity's window settings back)
+            int sw = Screen.width, sh = Screen.height;
+            FullScreenMode mode = Screen.fullScreenMode;
+            foreach (int[] r in new int[][] { new int[] { 1280, 720 }, new int[] { 1680, 720 } })
+            {
+                Screen.SetResolution(r[0], r[1], FullScreenMode.Windowed);
+                yield return Wait(1f);
+                Msg(CheckSizes("F5, screen " + Screen.width + "x" + Screen.height, parts, 0.7f, 0.7f, true));
+                yield return Shot("screen_" + r[0] + "x" + r[1]);
+            }
+            Screen.SetResolution(sw, sh, mode);
+            yield return Wait(1f);
+            DynamicMap map = SceneSingleton<DynamicMap>.i;
+            DynamicMap.AllowedToOpen = true;
+            map.Maximize();
+            yield return Wait(1f);
+            Msg(MapState("big map over the small HUD (expect scale 1)"));
+            yield return Shot("big_map");
+            map.Minimize();
+            yield return Wait(0.5f);
+            Msg(CheckSizes("F5, big map closed again", parts, 0.7f, 0.7f, true));
+            SetF("AimDir", (Quaternion.AngleAxis(60f, Vector3.up) * ahead).normalized);
+            foreach (string layout in new string[] { "Upright", "Stock", "Fixed" })
+            {
+                SetCfg("ThirdPersonHudLayout", layout);
+                yield return Wait(1.2f);
+                Msg(CheckSizes("F5, layout " + layout, parts, 0.7f, 0.7f, true));
+                yield return Shot("layout_" + layout);
+            }
+            // ---- the cockpit keeps the game's sizes, by every way out of the view
+            Call("ExitWtView", cam, F("returnState"));
+            yield return Wait(1f);
+            Msg(CheckSizes("cockpit after F5", parts, 1f, 1f, false));
+            yield return Shot("cockpit");
+            Call("EnterWtView", cam, aircraft);
+            yield return Wait(1f);
+            Msg(CheckSizes("F5 again", parts, 0.7f, 0.7f, true));
+            cam.currentState.ChangeState(cam);      // the game's Switch View key
+            yield return Wait(1f);
+            Msg(CheckSizes("cockpit after Switch View", parts, 1f, 1f, false));
+            Call("EnterWtView", cam, aircraft);
+            yield return Wait(1f);
+            cam.SwitchState(cam.orbitState);
+            yield return Wait(1f);
+            Msg(CheckSizes("the game's orbit view", parts, 1f, 1f, false));
+            cam.SwitchState(cam.cockpitState);
+            yield return Wait(1f);
+            Call("EnterWtView", cam, aircraft);
+            yield return Wait(1f);
+            SetSizes(1f, 1f);
+            yield return Wait(0.3f);
+            Msg(CheckSizes("F5, set back to 1", parts, 1f, 1f, true));
+
+            // ---- the mouse
+            ahead = Vector3.ProjectOnPlane(aircraft.cockpit.xform.forward, Vector3.up).normalized;
+            SetF("AimDir", ahead);
+            yield return Wait(2f);
+            IEnumerator turn = TurnCheck("F5, aiming", "AimDir", 0.5f, 20f);
+            while (turn.MoveNext()) yield return turn.Current;
+            simFreeLook = true;
+            yield return Wait(0.5f);
+            foreach (float k in new float[] { 1f, 0.5f, 2f })
+            {
+                turn = TurnCheck("F5, free look", "LookDir", k, 20f * k);
+                while (turn.MoveNext()) yield return turn.Current;
+            }
+            Call("ExitWtView", cam, F("returnState"));
+            yield return Wait(1f);
+            turn = TurnCheck("cockpit, free look", "LookDir", 0.5f, 10f);
+            while (turn.MoveNext()) yield return turn.Current;
+            simFreeLook = false;
+            yield return Wait(0.5f);
+            turn = TurnCheck("cockpit, aiming", "AimDir", 0.5f, 20f);
+            while (turn.MoveNext()) yield return turn.Current;
+            SetF("InstructorOn", false);
+            Call("EnterWtView", cam, aircraft);
+            yield return Wait(1f);
+            turn = TurnCheck("F5, stock controls, look-around", "lookYaw", 0.5f, 10f);
+            while (turn.MoveNext()) yield return turn.Current;
+            SetCfg("FreeLookSensitivity", "1");
+            Msg(State("end of the size checks"));
+        }
+
         /// <summary>
         /// Spawned in a hangar with the cockpit start-up sequence pending: the third-person view before, during and
-        /// after the sequence, and what the cockpit HUD looks like afterwards.
+        /// after the sequence, and what the cockpit HUD looks like afterwards. With -Size also the HUD sizes: the game
+        /// shows its corner panels, but no flight data, until the sequence is over.
         /// </summary>
         private IEnumerator GroundScenario(CameraStateManager cam)
         {
             Msg(CockpitHudObjects());
             yield return Wait(2f);
             yield return Shot("ground_cockpit_before_start");
+            List<HudPart> parts = sizeCheck ? HudParts() : null;
+            if (sizeCheck)
+            {
+                Msg(MissileListCheck("ground, cockpit before the start-up"));
+                SetSizes(0.7f, 1.4f);
+            }
             Call("EnterWtView", cam, aircraft);
             yield return Wait(2f);
             Msg(State("ground, F5 before the start-up (expect booting, Physical3D kept)"));
+            if (sizeCheck)
+            {
+                Msg(CheckSizes("ground, F5 before the start-up", parts, 1f, 1.4f, false));
+                Msg(MissileListCheck("ground, F5 before the start-up at 1.4, the game's options applied"));
+                yield return Shot("ground_f5_before_start_140");
+                SetSizes(0.7f, 0.6f);
+                yield return Wait(0.5f);
+                Msg(CheckSizes("ground, F5 before the start-up, size changed", parts, 1f, 0.6f, false));
+            }
             yield return Shot("ground_f5_before_start");
+            if (layoutCheck)
+            {
+                IEnumerator l = GroundLayoutBefore();
+                while (l.MoveNext()) yield return l.Current;
+            }
             SetF("InstructorOn", true);
             yield return Wait(2f);
             Msg(State("ground, mouse aim on, engines off"));
@@ -524,6 +998,7 @@ namespace MafProbe
                 {
                     shot = true;
                     Msg(State("ground, F5 during the start-up"));
+                    if (sizeCheck) Msg(CheckSizes("ground, F5 during the start-up", parts, 1f, 0.6f, false));
                     yield return Shot("ground_f5_during_start");
                 }
                 yield return null;
@@ -531,18 +1006,27 @@ namespace MafProbe
             Msg("start-up sequence over after " + (Time.realtimeSinceStartup - t0).ToString("0.0", CultureInfo.InvariantCulture) + " s, booting=" + BootHandler.IsBooting);
             yield return Wait(2f);
             Msg(State("ground, F5 after the start-up (expect LegacyCanvas, forcedHud)"));
+            if (sizeCheck) Msg(CheckSizes("ground, F5 after the start-up", parts, 0.7f, 0.6f, true));
+            if (layoutCheck)
+            {
+                IEnumerator l = GroundLayoutAfter();
+                while (l.MoveNext()) yield return l.Current;
+            }
             yield return Shot("ground_f5_after_start");
             Call("ExitWtView", cam, F("returnState"));
             yield return Wait(2f);
             Msg(State("ground, cockpit after the start-up (expect Physical3D, overlayCam on)"));
+            if (sizeCheck) Msg(CheckSizes("ground, cockpit after the start-up", parts, 1f, 1f, false));
             Msg(CockpitHudObjects());
             yield return Shot("ground_cockpit_after_start");
             Call("EnterWtView", cam, aircraft);
             yield return Wait(2f);
             Msg(State("ground, F5 again"));
+            if (sizeCheck) Msg(CheckSizes("ground, F5 again", parts, 0.7f, 0.6f, true));
             cam.currentState.ChangeState(cam);
             yield return Wait(2f);
             Msg(State("ground, after Switch View from F5 (expect cockpit, Physical3D)"));
+            if (sizeCheck) Msg(CheckSizes("ground, after Switch View from F5", parts, 1f, 1f, false));
             Msg(CockpitHudObjects());
             SetF("InstructorOn", false);
             throttle = 0f;
@@ -550,82 +1034,12 @@ namespace MafProbe
             Msg("health at the end: " + Health());
         }
 
-        private IEnumerator Run()
+        /// <summary>
+        /// The aircraft did not come from the game's own menus, so those are still open: closes them the way the game
+        /// does after its own spawn.
+        /// </summary>
+        private IEnumerator CloseSpawnMenus()
         {
-            mcType = AccessTools.TypeByName("MouseAimFlight.MouseAimController");
-            settingsType = AccessTools.TypeByName("MouseAimFlight.Settings");
-            Msg("mod types: controller=" + (mcType != null) + " settings=" + (settingsType != null));
-            if (mcType == null || settingsType == null) yield break;
-
-            // ---- mission
-            Player player = null;
-            float t = Time.realtimeSinceStartup;
-            while (Time.realtimeSinceStartup - t < 420f)
-            {
-                if (MissionManager.CurrentMission != null && NetworkSceneSingleton<Spawner>.i != null && GameManager.GetLocalPlayer<Player>(out player) && player != null) break;
-                yield return new WaitForSecondsRealtime(1f);
-            }
-            if (player == null) { Msg("FAIL: no local player / mission after 420 s"); yield break; }
-            Msg("mission running, local player found; gameState=" + GameManager.gameState);
-            yield return new WaitForSecondsRealtime(6f);
-
-            FactionHQ[] hqs = FactionRegistry.GetSortedHQs();
-            Msg("factions: " + hqs.Length);
-            if (hqs.Length == 0) { Msg("FAIL: no faction"); yield break; }
-            FactionHQ hq = hqs[0];
-            player.SetFaction(hq, true);
-            yield return new WaitForSecondsRealtime(3f);
-            Msg("player HQ set: " + (player.HQ != null ? player.HQ.name : "null"));
-
-            // ---- aircraft
-            AircraftDefinition def = null, partial = null;
-            foreach (AircraftDefinition d in Resources.FindObjectsOfTypeAll<AircraftDefinition>())
-            {
-                if (d == null || d.unitPrefab == null) continue;
-                Msg("aircraft definition: prefab=" + d.unitPrefab.name + " name=" + d.unitName + " code=" + d.code);
-                if (string.Equals(d.unitPrefab.name, wantAircraft, StringComparison.OrdinalIgnoreCase)) def = d;
-                else if (partial == null && d.unitPrefab.name.IndexOf(wantAircraft, StringComparison.OrdinalIgnoreCase) >= 0) partial = d;
-            }
-            if (def == null) def = partial;
-            if (def == null) { Msg("FAIL: no aircraft definition matching " + wantAircraft); yield break; }
-            CameraStateManager cam = SceneSingleton<CameraStateManager>.i;
-            Vector3 basePos = cam != null ? cam.transform.position : Vector3.zero;
-            GlobalPosition gp = GlobalPositionExtensions.ToGlobalPosition(basePos);
-            gp = new GlobalPosition(gp.x, altitude, gp.z);
-            Quaternion rot = Quaternion.identity;
-            Msg("spawning " + def.unitPrefab.name + " at " + gp + ", " + speed + " m/s");
-            if (ground)
-            {
-                // the game's own route: out of a hangar of one of the faction's airbases, engines off, cockpit
-                // start-up sequence waiting for the first throttle input
-                bool allowed = false;
-                foreach (Airbase ab in hq.GetAirbases())
-                {
-                    if (ab == null) continue;
-                    Airbase.TrySpawnResult r = ab.TrySpawnAircraft(player, def, default(LiveryKey), new Loadout(), null, 0.7f);
-                    Msg("airbase " + ab.name + ": allowed=" + r.Allowed + " delayed=" + r.DelayedSpawn);
-                    if (r.Allowed) { allowed = true; break; }
-                }
-                if (!allowed) { Msg("FAIL: no airbase of the faction could spawn " + def.unitPrefab.name); yield break; }
-            }
-            else
-            {
-                Aircraft spawned = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(player, def.unitPrefab, new Loadout(), 0.7f, default(LiveryKey), gp, rot, rot * Vector3.forward * speed, null, hq, "MAFPROBE", 1f, 1f);
-                Msg("SpawnAircraft returned " + (spawned != null ? spawned.name : "null"));
-            }
-            t = Time.realtimeSinceStartup;
-            while (Time.realtimeSinceStartup - t < (ground ? 90f : 30f))
-            {
-                if (GameManager.GetLocalAircraft(out aircraft) && aircraft != null) break;
-                yield return null;
-            }
-            if (aircraft == null) { Msg("FAIL: the local player never got the aircraft"); yield break; }
-            holdThrottle = true;
-            cam = SceneSingleton<CameraStateManager>.i;
-            SetF("InstructorOn", false);
-            yield return Wait(1f);
-            // The aircraft did not come from the game's own menus, so those are still open: close them the way
-            // the game does after its own spawn.
             GameplayUI ui = SceneSingleton<GameplayUI>.i;
             if (ui != null)
             {
@@ -645,6 +1059,96 @@ namespace MafProbe
             }
             yield return null;
             Msg(MapState("map after Minimize"));
+        }
+
+        private IEnumerator Run()
+        {
+            mcType = AccessTools.TypeByName("MouseAimFlight.MouseAimController");
+            settingsType = AccessTools.TypeByName("MouseAimFlight.Settings");
+            Msg("mod types: controller=" + (mcType != null) + " settings=" + (settingsType != null));
+            if (mcType == null || settingsType == null) yield break;
+
+            // ---- mission
+            Player player = null;
+            float t = Time.realtimeSinceStartup;
+            while (Time.realtimeSinceStartup - t < 420f)
+            {
+                if (MissionManager.CurrentMission != null && NetworkSceneSingleton<Spawner>.i != null && GameManager.GetLocalPlayer<Player>(out player) && player != null) break;
+                yield return new WaitForSecondsRealtime(1f);
+            }
+            if (player == null) { Msg("FAIL: no local player / mission after 420 s"); yield break; }
+            Msg("mission running, local player found; gameState=" + GameManager.gameState);
+            TakeInput();
+            yield return new WaitForSecondsRealtime(6f);
+
+            FactionHQ[] hqs = FactionRegistry.GetSortedHQs();
+            Msg("factions: " + hqs.Length);
+            if (hqs.Length == 0) { Msg("FAIL: no faction"); yield break; }
+            FactionHQ hq = hqs[0];
+            player.SetFaction(hq, true);
+            yield return new WaitForSecondsRealtime(3f);
+            Msg("player HQ set: " + (player.HQ != null ? player.HQ.name : "null"));
+            if (screenHeight > 0)
+            {
+                // before there is an aircraft: some of its HUD keeps the size of the screen it was made on
+                Screen.SetResolution(screenHeight * 16 / 9, screenHeight, FullScreenMode.Windowed);
+                yield return new WaitForSecondsRealtime(1.5f);
+            }
+            Msg("screen " + Screen.width + "x" + Screen.height);
+
+            // ---- aircraft
+            AircraftDefinition def = null, partial = null;
+            foreach (AircraftDefinition d in Resources.FindObjectsOfTypeAll<AircraftDefinition>())
+            {
+                if (d == null || d.unitPrefab == null) continue;
+                AircraftParameters ap = d.aircraftParameters;
+                Msg("aircraft definition: prefab=" + d.unitPrefab.name + " name=" + d.unitName + " code=" + d.code +
+                    (ap == null ? "" : " takeoff=" + ap.takeoffSpeed + " landing=" + ap.landingSpeed + " corner=" + ap.cornerSpeed + " verticalLanding=" + ap.verticalLanding));
+                if (string.Equals(d.unitPrefab.name, wantAircraft, StringComparison.OrdinalIgnoreCase)) def = d;
+                else if (partial == null && d.unitPrefab.name.IndexOf(wantAircraft, StringComparison.OrdinalIgnoreCase) >= 0) partial = d;
+            }
+            if (def == null) def = partial;
+            if (def == null) { Msg("FAIL: no aircraft definition matching " + wantAircraft); yield break; }
+            CameraStateManager cam = SceneSingleton<CameraStateManager>.i;
+            Vector3 basePos = cam != null ? cam.transform.position : Vector3.zero;
+            GlobalPosition gp = GlobalPositionExtensions.ToGlobalPosition(basePos);
+            gp = new GlobalPosition(gp.x, altitude, gp.z);
+            if (roughCheck) gp = new GlobalPosition(-16400f, altitude, -700f);     // Ignus Archipelago: 40 km of open sea to the north
+            Quaternion rot = Quaternion.identity;
+            Msg("spawning " + def.unitPrefab.name + " at " + gp + ", " + speed + " m/s");
+            if (ground)
+            {
+                // the game's own route: out of a hangar of one of the faction's airbases, engines off, cockpit
+                // start-up sequence waiting for the first throttle input
+                bool allowed = false;
+                foreach (Airbase ab in hq.GetAirbases())
+                {
+                    if (ab == null) continue;
+                    Airbase.TrySpawnResult r = ab.TrySpawnAircraft(player, def, default(LiveryKey), new Loadout(), null, 0.7f);
+                    Msg("airbase " + ab.name + ": allowed=" + r.Allowed + " delayed=" + r.DelayedSpawn);
+                    if (r.Allowed) { allowed = true; break; }
+                }
+                if (!allowed) { Msg("FAIL: no airbase of the faction could spawn " + def.unitPrefab.name); yield break; }
+            }
+            else
+            {
+                Loadout loadout = sizeCheck ? VariedLoadout(def.unitPrefab) : heavy ? HeavyLoadout(def.unitPrefab) : new Loadout();     // empty = the aircraft's default one
+                Aircraft spawned = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(player, def.unitPrefab, loadout, heavy ? 1f : 0.7f, default(LiveryKey), gp, rot, rot * Vector3.forward * speed, null, hq, "MAFPROBE", 1f, 1f);
+                Msg("SpawnAircraft returned " + (spawned != null ? spawned.name : "null"));
+            }
+            t = Time.realtimeSinceStartup;
+            while (Time.realtimeSinceStartup - t < (ground ? 90f : 30f))
+            {
+                if (GameManager.GetLocalAircraft(out aircraft) && aircraft != null) break;
+                yield return null;
+            }
+            if (aircraft == null) { Msg("FAIL: the local player never got the aircraft"); yield break; }
+            holdThrottle = true;
+            cam = SceneSingleton<CameraStateManager>.i;
+            SetF("InstructorOn", false);
+            yield return Wait(1f);
+            IEnumerator menus = CloseSpawnMenus();
+            while (menus.MoveNext()) yield return menus.Current;
             foreach (MissionManagerDebugGui dbg in UnityEngine.Object.FindObjectsByType<MissionManagerDebugGui>(FindObjectsSortMode.None)) dbg.enabled = false;
             yield return Wait(1f);
             Msg(State("spawned, stock controls"));
@@ -653,6 +1157,18 @@ namespace MafProbe
             {
                 IEnumerator h = HudScenario(cam);
                 while (h.MoveNext()) yield return h.Current;
+                yield break;
+            }
+            if (sizeCheck && !ground)
+            {
+                IEnumerator z = SizeScenario(cam);
+                while (z.MoveNext()) yield return z.Current;
+                yield break;
+            }
+            if ((layoutCheck || holdCheck || hillCheck || swingCheck || roughCheck || textCheck || keep.Length > 0) && !ground)
+            {
+                IEnumerator l = layoutCheck ? LayoutScenario(cam) : holdCheck ? HoldScenario(cam) : hillCheck ? HillScenario(cam) : swingCheck ? SwingScenario(cam) : roughCheck ? RoughScenario(cam) : textCheck ? TextsScenario(cam) : KeepScenario(cam);
+                while (l.MoveNext()) yield return l.Current;
                 yield break;
             }
             if (ground)

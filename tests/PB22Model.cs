@@ -33,7 +33,8 @@ internal sealed class PB22Model : CalibratedModel
     public override float HalfSpan { get { return 11f; } }
     public override float PitchRatePerStick { get { return GLimit * 9.81f / Mathf.Max(Speed, 0.75f * FbwCorner); } }
 
-    public override float FbwRemap { get { float qr = Speed * Speed / (FbwCorner * FbwCorner); return 1f / Mathf.Max(qr, 1f); } }
+    public override float FbwQ { get { return Speed * Speed / (FbwCorner * FbwCorner); } }
+    public override float FbwRemap { get { return 1f / Mathf.Max(FbwQ, 1f); } }
 
     public override float RollRatePerStick
     {

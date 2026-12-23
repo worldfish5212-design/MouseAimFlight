@@ -6,6 +6,32 @@
 # Needs Steam running and the game closed. ASCII only (Windows PowerShell 5.1 reads scripts in the system code page).
 #
 # Usage:  powershell -ExecutionPolicy Bypass -File run-ingame.ps1 [-Aircraft Multirole1] [-Mission "<name>"]
+#   -Ground              out of a hangar with the engines off: the view before, during and after the start-up sequence
+#   -Hud                 the HUD checks instead of the flight: weapon display settings, gun reticle, hit marker
+#   -Size                the size settings of the F5 view's HUD and the free-look sensitivity; with -Ground the sizes
+#                        around the start-up sequence
+#   -Layout              the HUD layout editor (F11 in the F5 view), with a simulated mouse; with -Ground opened
+#                        before the start-up sequence and left open until it is over
+#   -Hold                only how the aircraft flies on while the editor is open (a part of -Layout), with flight records
+#   -Hills               the editor open with ground ahead: blocks of ground, a hill to climb over and a wall to warn of
+#   -Swing               hard pull-ups, flicks of the aim, the editor opened in a dive and a long turn, at -Speed and up to
+#                        20 percent more: does the nose swing on afterwards, does the tail flap? With flight records
+#   -Replay <record>     with -Swing: first the aim of that flight record (flight_*.csv), twice; "file|from|to", in seconds
+#   -Heavy               full tanks and the heaviest weapons instead of the aircraft's own loadout
+#   -Rough               straight and level in the roughest air a mission can have, and at 330 m/s low over the sea, where the
+#                        game shakes the air by itself: is the stick quiet? With flight records
+#   -Texts               every text of the mod: the right language, and does it fit into the window of the editor?
+#   -Language <which>    with this setting in the config file: Auto, English or Chinese
+#   -Keep <part>         the arrangement over the end of the game, in three starts: edit; check, with -SeedConfig the
+#                        config file that the first one has left in its results folder, and another aircraft and mission;
+#                        stock, with the file of the second one. Or menu: only the mission is left and another started.
+#                        check with a write-protected file: a start and an editing that cannot save, until it can
+#   -RealMouse           with -Layout: also a drag, a wheel step and two clicks of the computer's own mouse, for two
+#                        seconds and only while the game's window is in front
+#   -ScreenHeight <n>    a window of this height (16:9) before the aircraft is made, instead of the player's setting
+#   -KeepSpeed           the throttle keeps -Speed (with -Hold)
+#   -SeedConfig <file>   start with this mouseaim.flight.instructor.cfg (an older version's, to check the upgrade)
+#                        instead of no config file
 param(
     [string]$GameDir = 'C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option',
     [string]$Mission = 'Free Flight - Ignus Archipelago',
@@ -14,15 +40,40 @@ param(
     [int]$Speed = 220,
     [int]$StockSeconds = 0,
     [double]$Throttle = -1,
+    [switch]$KeepSpeed,
     [switch]$Ground,
     [switch]$Hud,
+    [switch]$Size,
+    [switch]$Layout,
+    [switch]$Hold,
+    [switch]$Hills,
+    [switch]$Swing,
+    [string]$Replay = '',
+    [switch]$Heavy,
+    [switch]$Rough,
+    [switch]$Texts,
+    [ValidateSet('', 'Auto', 'English', 'Chinese')]
+    [string]$Language = '',
+    [ValidateSet('', 'edit', 'check', 'stock', 'menu')]
+    [string]$Keep = '',
+    [switch]$RealMouse,
+    [int]$ScreenHeight = 0,
     [int]$CloseAfter = 600,
-    [string]$ModDll = ''
+    [string]$ModDll = '',
+    [string]$SeedConfig = ''
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $repo = Split-Path -Parent (Split-Path -Parent $here)
 
+if ($Replay) {
+    if (-not $Swing) { throw '-Replay needs -Swing.' }
+    $parts = $Replay -split '\|'
+    if ($parts.Count -ne 3) { throw '-Replay is "file|from|to", the times in seconds.' }
+    # the game runs in its own folder
+    $parts[0] = (Resolve-Path -LiteralPath $parts[0]).ProviderPath
+    $Replay = $parts -join '|'
+}
 if (Get-Process -Name NuclearOption -ErrorAction SilentlyContinue) { throw 'Nuclear Option is already running - close it first.' }
 if (-not (Get-Process -Name steam -ErrorAction SilentlyContinue)) { throw 'Steam is not running.' }
 
@@ -34,6 +85,18 @@ New-Item -ItemType Directory -Force (Join-Path $plug 'MouseAimFlight') | Out-Nul
 New-Item -ItemType Directory -Force (Join-Path $plug 'MafProbe') | Out-Null
 Copy-Item (Join-Path $GameDir 'BepInEx\core') $bep -Recurse
 
+if ($SeedConfig) {
+    New-Item -ItemType Directory -Force (Join-Path $bep 'config') | Out-Null
+    Copy-Item -LiteralPath $SeedConfig (Join-Path $bep 'config\mouseaim.flight.instructor.cfg')
+}
+if ($Language) {
+    New-Item -ItemType Directory -Force (Join-Path $bep 'config') | Out-Null
+    $cfg = Join-Path $bep 'config\mouseaim.flight.instructor.cfg'
+    $lines = @()
+    if (Test-Path $cfg) { $lines = @([System.IO.File]::ReadAllLines($cfg) | Where-Object { $_ -notmatch '^Language = ' }) }
+    # a section may be there twice, the file is read line by line
+    [System.IO.File]::WriteAllLines($cfg, [string[]]($lines + '' + '[1. General]' + '' + "Language = $Language"))
+}
 if ($ModDll) { Copy-Item $ModDll (Join-Path $plug 'MouseAimFlight\MouseAimFlight.dll') }
 else { & (Join-Path $repo 'plugin\build.ps1') -GameDir $GameDir -OutDir (Join-Path $plug 'MouseAimFlight') }
 
@@ -47,14 +110,21 @@ $refs += Get-ChildItem -LiteralPath $managed -Filter 'UnityEngine*.dll' | ForEac
 $probeOut = Join-Path $plug 'MafProbe\MafProbe.dll'
 $cscArgs = @('/nologo', '/noconfig', '/nostdlib+', '/target:library', '/optimize+', '/debug-', '/warn:4', '/nowarn:1701,1702', "/out:$probeOut")
 foreach ($r in $refs) { $cscArgs += "/reference:$r" }
-$cscArgs += (Join-Path $here 'MafProbe.cs')
+$cscArgs += (Join-Path $here 'MafProbe.cs'), (Join-Path $here 'MafProbeLayout.cs'), (Join-Path $here 'MafProbeSwing.cs'), (Join-Path $here 'MafProbeTexts.cs')
 & $csc @cscArgs
 if ($LASTEXITCODE -ne 0) { throw "csc (probe) failed with exit code $LASTEXITCODE" }
+
+# Somebody may be working at the computer meanwhile: the window in front now gets the focus back (MafProbe.StayBehind).
+$front = 0
+if (-not $RealMouse) {
+    Add-Type -Namespace MafProbe -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+    $front = [MafProbe.Win]::GetForegroundWindow().ToInt64()
+}
 
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $out = Join-Path $here "results\run_$stamp"
 New-Item -ItemType Directory -Force $out | Out-Null
-[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("ground=" + [int][bool]$Ground), ("hud=" + [int][bool]$Hud)))
+[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("keepSpeed=" + [int][bool]$KeepSpeed), ("ground=" + [int][bool]$Ground), ("hud=" + [int][bool]$Hud), ("size=" + [int][bool]$Size), ("layout=" + [int][bool]$Layout), ("hold=" + [int][bool]$Hold), ("hills=" + [int][bool]$Hills), ("swing=" + [int][bool]$Swing), "replay=$Replay", ("heavy=" + [int][bool]$Heavy), ("rough=" + [int][bool]$Rough), ("texts=" + [int][bool]$Texts), "language=$Language", "keep=$Keep", ("realMouse=" + [int][bool]$RealMouse), "front=$front", "screen=$ScreenHeight"))
 
 # what the run would otherwise change: Unity's own window settings and the recent-missions list
 $regKey = 'Software\Shockfront\NuclearOption'

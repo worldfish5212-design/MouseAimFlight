@@ -28,12 +28,19 @@ namespace MouseAimFlight
     {
         public const string PluginGuid = "mouseaim.flight.instructor";
         public const string PluginName = "Mouse Aim Flight";
-        public const string PluginVersion = "1.5.1";
+        public const string PluginVersion = "1.5.2";
 
         private void Awake()
         {
-            Settings.Bind(Config);
             MouseAimController.Log = Logger;
+            // The file is written once, when everything is bound. One that cannot be written (write-protected, or in the hands of
+            // another program) must not keep the mod from starting.
+            bool savedOnSet = Config.SaveOnConfigSet;
+            Config.SaveOnConfigSet = false;
+            try { Settings.Bind(Config); }
+            finally { Config.SaveOnConfigSet = savedOnSet; }
+            try { Config.Save(); }
+            catch (Exception e) { Logger.LogWarning("The config file could not be written: " + e.Message); }
 
             GameObject go = new GameObject("MouseAimFlight");
             DontDestroyOnLoad(go);
@@ -45,7 +52,8 @@ namespace MouseAimFlight
             Harmony harmony = new Harmony(PluginGuid);
             Type[] patches = { typeof(PlayerAxisControlsPatch), typeof(ChaseUpdatePatch), typeof(ChaseChangeStatePatch), typeof(CockpitUpdatePatch), typeof(SwitchStatePatch),
                                typeof(FlightHudUpdatePatch), typeof(CombatHudLateUpdatePatch), typeof(FuelGaugePatch), typeof(ThrottleGaugePatch), typeof(GlocPatch),
-                               typeof(HudModeMessagePatch), typeof(HudModeSoundPatch), typeof(HudModeOptionsPatch), typeof(HitMarkerPatch) };
+                               typeof(HudModeMessagePatch), typeof(HudModeSoundPatch), typeof(HudModeOptionsPatch), typeof(HitMarkerPatch), typeof(ThreatListPlacePatch),
+                               typeof(WeaponSafetyPatch), typeof(NightVisionKeyPatch), typeof(PauseKeyPatch) };
             int ok = 0;
             foreach (Type t in patches)
             {
@@ -61,7 +69,7 @@ namespace MouseAimFlight
             }
             Logger.LogInfo(PluginName + " " + PluginVersion + ": " + ok + "/" + patches.Length +
                            " patches applied. Flight control toggle: " + Settings.ToggleKey.Value + " (mouse aim on: " + mc.InstructorOn +
-                           "), third-person view: " + Settings.ThirdPersonKey.Value + ", flight record: " + Settings.RecorderKey.Value);
+                           "), third-person view: " + Settings.ThirdPersonKey.Value + ", HUD layout: " + Settings.HudEditorKey.Value + ", flight record: " + Settings.RecorderKey.Value);
         }
     }
 }

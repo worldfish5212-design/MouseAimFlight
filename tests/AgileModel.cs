@@ -21,7 +21,8 @@ internal sealed class AgileModel : CalibratedModel
     public float Rho = 0.45f;               // kg/m^3 (9.3 km)
     public float LiftSlope = 0.0235f, LiftZero = 1.5f, LiftKnee = 12f, LiftTop = 17f; // g per deg per kPa; deg
     public float PitchPower = 7.8f;         // rad/s^2 per unit elevator at 16 kPa, below 15 deg of angle of attack
-    public float PitchDamp = 0.3f;
+    public float PitchDamp = 0.3f, PitchStiffness = 1f; // the latter a factor on the restoring moment below
+    public float[] ElevatorResponse;        // instead of PitchPower: what the elevator does now, one step later, two steps later ...
     public float Nb = 3f, Nr = 0.8f, Ndr = 2f, Lb = -4f, SideSlope = 3f; // at 15 kPa; side force m/s^2 per rad per kPa
     public float Span = 2.4f;
     public bool DirectControls;             // no fly-by-wire filter at all (an aircraft whose controls another mod owns)
@@ -51,17 +52,17 @@ internal sealed class AgileModel : CalibratedModel
     public override float RollTightnessValue { get { return RollTightness; } }
     public override float HalfSpan { get { return Span; } }
     public override float QRatio { get { return Speed * Speed * Rho / (ApCorner * ApCorner * 1.225f); } }
-    private float QFbw { get { return Speed * Speed * Rho / (FbwCorner * FbwCorner * 1.225f); } }
+    public override float FbwQ { get { return Speed * Speed * Rho / (FbwCorner * FbwCorner * 1.225f); } }
     public float QBar { get { return 0.5f * Rho * Speed * Speed / 1000f; } }   // kPa
-    public override float FbwRemap { get { return DirectControls || DirectRollYaw ? 0f : 1f / Mathf.Max(QFbw, 1f); } }
-    public override float RollRatePerStick { get { return MaxRollAngVel * Mathf.Clamp(QFbw / MaxRollSpeed, 0.5f, 1f); } }
+    public override float FbwRemap { get { return DirectControls || DirectRollYaw ? 0f : 1f / Mathf.Max(FbwQ, 1f); } }
+    public override float RollRatePerStick { get { return MaxRollAngVel * Mathf.Clamp(FbwQ / MaxRollSpeed, 0.5f, 1f); } }
 
     public override float PitchRatePerStick
     {
         get
         {
             float q = GLimit * 9.81f / Mathf.Max(Speed, 0.75f * FbwCorner);
-            return QFbw < 1f ? q * Mathf.Clamp(QFbw, 0.3f, 1f) : q;
+            return FbwQ < 1f ? q * Mathf.Clamp(FbwQ, 0.3f, 1f) : q;
         }
     }
 
@@ -106,7 +107,7 @@ internal sealed class AgileModel : CalibratedModel
         Vector3 vb = Quaternion.Inverse(Q) * V;
         Alpha = vb.sqrMagnitude > 1f ? Mathf.Atan2(-vb.y, vb.z) * Mathf.Rad2Deg : 0f;
         Beta = vb.sqrMagnitude > 1f ? Mathf.Atan2(vb.x, vb.z) * Mathf.Rad2Deg : 0f;
-        float qf = QFbw, remap = 1f / Mathf.Max(qf, 1f), kq = QBar / 16f, ky = QBar / 15f;
+        float qf = FbwQ, remap = 1f / Mathf.Max(qf, 1f), kq = QBar / 16f, ky = QBar / 15f;
         if (PitchStickLag > 0f)
         {
             stickLagged += (pitchStick - stickLagged) * (1f - Mathf.Exp(-dt / PitchStickLag));
@@ -144,6 +145,13 @@ internal sealed class AgileModel : CalibratedModel
         LastElevator = elev;
         aileronHist[hist % 8] = aileron; elevHist[hist % 8] = elev; rudderHist[hist % 8] = rudder;
         float ailD = aileronHist[(hist - 3 + 64) % 8], elevD = elevHist[(hist - 2 + 64) % 8], rudD = rudderHist[(hist - 3 + 64) % 8];
+        float tail = -PitchPower * Table(Mathf.Abs(Alpha), MdX, MdY) * kq * elevD;
+        if (ElevatorResponse != null)
+        {
+            float sum = 0f;
+            for (int j = 0; j < ElevatorResponse.Length; j++) sum += ElevatorResponse[j] * elevHist[(hist - j + 64) % 8];
+            tail = -sum * Table(Mathf.Abs(Alpha), MdX, MdY) * kq;
+        }
         hist++;
 
         if (Ground)
@@ -154,7 +162,7 @@ internal sealed class AgileModel : CalibratedModel
             return;
         }
         float qr = QRatio, betaRad = Beta * Mathf.Deg2Rad;
-        Qr += (-PitchPower * Table(Mathf.Abs(Alpha), MdX, MdY) * kq * elevD - PitchDamp * kq * Qr + Table(Alpha, MaX, MaY) * kq) * dt;
+        Qr += (tail - PitchDamp * kq * Qr + PitchStiffness * Table(Alpha, MaX, MaY) * kq) * dt;
         P += (RollA * qr * ailD - RollB * Mathf.Sqrt(qr) * P + Lb * ky * betaRad) * dt;
         R += (Nb * ky * betaRad - Nr * Mathf.Sqrt(ky) * R + Ndr * ky * rudD) * dt;
 

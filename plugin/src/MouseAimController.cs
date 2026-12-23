@@ -12,7 +12,10 @@
 //                 drawn only in the cockpit view, so the view switches the game to its classic HUD while it is on
 //   DriveFirstPerson (CameraCockpitState patch) turns the pilot's head along the aim
 //   OnGUI         aim circle, nose cross (when the game HUD is off), status, debug values
+//
+// HudParts.cs has the size and place of the game's HUD in the third-person view, HudEditor.cs the editor for it.
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -62,8 +65,13 @@ namespace MouseAimFlight
         private const float HudBlocksMaxOffset = 200f;
         // The game's corner weapon panel, while the mod keeps it on in the third-person view (see ShowWeaponPanel).
         private GameObject weaponPanelShown;
-        private static FieldInfo weaponStateField, weaponPanelField;
-        private static bool hudFieldsLooked;
+        private HudParts hudParts;      // size and place of the parts of the game's HUD in the third-person view
+        private HudEditor hudEditor;    // where the player arranges them (HudEditorKey, F11)
+        // The aircraft while the editor is open (see HoldFlight).
+        private bool holdFlies, holdLevel;
+        private Vector3 holdHeading;
+        private float climbOver, lookAheadAt;
+        private readonly LevelHold levelHold = new LevelHold();
 
         private bool aimInit, camInit, fpInit, chaseInit;
         private Quaternion camRot = Quaternion.identity;
@@ -81,6 +89,7 @@ namespace MouseAimFlight
         private InstructorOutput lastOut;
         private float lastInstructorTime = -10f;
         private bool manualPitch, manualRoll, manualYaw;
+        private bool handPitch, handTurn;       // the player had the axis since the last look (see HoldFlight)
         private string toast;
         private float toastUntil;
         private bool toastAlone;                // the message is shown even where the mod draws nothing else
@@ -120,12 +129,28 @@ namespace MouseAimFlight
         private static readonly Color WarnColor = new Color(1f, 0.35f, 0.25f, 0.95f);
         private int errorCount;
 
+        private void Awake()
+        {
+            hudParts = new HudParts();
+            hudEditor = new HudEditor(hudParts);
+        }
+
         // ------------------------------------------------------------------ input (Update)
 
         private void Update()
         {
             try { Tick(); }
-            catch (Exception e) { Fail("Update", e); }
+            catch (Exception e)
+            {
+                Fail("Update", e);
+                CloseHudEditor();       // the mouse must not stay with it
+            }
+            try
+            {
+                hudEditor.ReturnMouse(false);
+                hudEditor.SaveAgain(false);
+            }
+            catch (Exception e) { Fail("HUD editor", e); }
         }
 
         private void Tick()
@@ -144,6 +169,7 @@ namespace MouseAimFlight
             Aircraft ac;
             if (!GameManager.GetLocalAircraft(out ac) || ac == null)
             {
+                CloseHudEditor();
                 Current = null;
                 view = ViewKind.None;
                 FreeLook = false;
@@ -154,6 +180,7 @@ namespace MouseAimFlight
             }
             if (ac != Current)
             {
+                CloseHudEditor();
                 Current = ac;
                 aimInit = false;
                 ViewLocked = false;
@@ -184,6 +211,7 @@ namespace MouseAimFlight
                 RestoreHudMode();
                 RestoreHudFixes();
             }
+            TickHudEditor(ac, !typing && Pressed(Settings.HudEditorKey.Value));
             if (view == ViewKind.None)
             {
                 FreeLook = false;
@@ -210,7 +238,7 @@ namespace MouseAimFlight
                 if (Settings.CenterRecentersAim.Value && player != null && player.GetButtonDown("Center")) Recenter(ac);
             }
             if (!aimMode) ViewLocked = false;
-            if (!cursor) ApplyMouse(cam, player, aimMode);
+            if (!cursor && !hudEditor.HoldsMouse) ApplyMouse(cam, player, aimMode);     // not the rest of a drag that the editor closed on
 
             // Stock flight controls in the third-person view: the look-around eases back behind the aircraft.
             if (!aimMode && view == ViewKind.ThirdPerson && !FreeLook && Time.unscaledTime - lastLookTime > Settings.LookReturnDelay.Value)
@@ -281,6 +309,266 @@ namespace MouseAimFlight
                 AimDir = KeepInView(AimDir, cam);
             }
             Report(on ? "View <b>Locked</b>" : "View <b>Unlocked</b>");
+        }
+
+        // ------------------------------------------------------------------ HUD editor
+
+        /// <summary>The HUD stands still in the middle of the screen while it is arranged, whatever layout is set.</summary>
+        private HudLayout Layout { get { return hudEditor.Open ? HudLayout.Fixed : Settings.ThirdPersonHudLayout.Value; } }
+
+        /// <summary>True while the mouse belongs to the HUD editor (see HudEditor.HoldsMouse).</summary>
+        public bool EditorHoldsMouse { get { return hudEditor.HoldsMouse; } }
+
+        private void TickHudEditor(Aircraft ac, bool key)
+        {
+            if (hudEditor.Open)
+            {
+                bool stay = !key && EditorPossible() && HudEditor.CursorIsOurs;
+                string trouble = stay ? Trouble(ac) : null;
+                if (trouble != null)
+                {
+                    // Given back in the middle of a pull-up, it goes on. The aim follows the nose up and may still be on the ground,
+                    // which the instructor would take for a target.
+                    if (climbOver > Elevation(AimDir)) AimHold(climbOver);
+                    ReportTrouble(trouble);
+                    stay = false;
+                }
+                if (stay)
+                {
+                    HoldFlight(ac);
+                    try { stay = hudEditor.Tick(); }
+                    catch (Exception e)
+                    {
+                        Fail("HUD editor", e);
+                        stay = false;
+                    }
+                }
+                if (!stay) CloseHudEditor();
+                return;
+            }
+            if (!key || Cursor.visible) return;
+            if (view != ViewKind.ThirdPerson) Report("HUD layout: <b>third-person view only</b> (" + Settings.ThirdPersonKey.Value + ")");
+            else if (EditorPossible())
+            {
+                string trouble = StartHold(ac);
+                if (trouble == null)
+                {
+                    hudEditor.Flown = holdFlies;
+                    hudEditor.Start();
+                }
+                else ReportTrouble(trouble);
+            }
+        }
+
+        private static void ReportTrouble(string what) { Report("HUD layout closed: <b>" + what + "</b>"); }
+
+        /// <summary>
+        /// In the third-person view of an aircraft that still flies, with nothing of the game's in front of it: big map,
+        /// pause menu, hidden HUD.
+        /// </summary>
+        private bool EditorPossible()
+        {
+            return view == ViewKind.ThirdPerson && !Current.disabled && !DynamicMap.mapMaximized && !GameplayUI.GameIsPaused && !GameplayUI.UIHidden;
+        }
+
+        private void CloseHudEditor()
+        {
+            if (!hudEditor.Open) return;
+            holdFlies = false;
+            mouseGraceFrame = Time.frameCount + 2;      // the cursor goes back to the middle of the screen
+            try { hudEditor.Close(); }
+            catch (Exception e) { Fail("HUD editor", e); }
+        }
+
+        /// <summary>
+        /// NightVision.BlockToggle postfix: the game's night vision key is dead as long as any cursor flag is set, so with the
+        /// editor's own too. No other key of the game asks for the flags.
+        /// </summary>
+        public bool NightVisionKeyWorks
+        {
+            get
+            {
+                return hudEditor.Open && HudEditor.CursorIsOurs && !SettingsWindow.Open && !NuclearOption.MissionEditorScripts.InputFieldChecker.InsideInputField;
+            }
+        }
+
+        /// <summary>
+        /// GameplayUI.Update prefix: Esc (the game's Pause key) closes the editor and does not open the pause menu as well.
+        /// </summary>
+        public bool PauseKeyClosesEditor()
+        {
+            if (!hudEditor.Open) return false;
+            Rewired.Player player = GameManager.playerInput;
+            if (!Input.GetKeyDown(KeyCode.Escape) && (player == null || !player.GetButtonDown("Pause"))) return false;
+            CloseHudEditor();
+            return true;
+        }
+
+        /// <summary>
+        /// The mouse is busy while the HUD is arranged, so the instructor flies the aircraft on once it is in the air - with
+        /// stock flight controls too, and a rotorcraft whatever RotorcraftMouseAim says. The heading is that of its nose, also
+        /// when the aim is somewhere else: flown to its end with nobody watching, a wide turn took a C-75 into the ground, and
+        /// a bank limit against that made fighters climb away. The nose is ahead of the path by about what the roll-out takes.
+        /// A helicopter keeps the attitude of its nose too, unless it was diving at something or stopping: held for minutes,
+        /// the one ends in the ground and the other in flying backwards. The same goes for an aeroplane as slow as one, which
+        /// has no speed to climb with.
+        /// When something needs the pilot now, it says what and does nothing (see Trouble).
+        /// </summary>
+        private string StartHold(Aircraft ac)
+        {
+            Rigidbody rb = ac.CockpitRB();
+            Vector3 v = rb != null ? rb.linearVelocity : Vector3.zero, nose = ac.cockpit.xform.forward;
+            bool helo = ac.GetControlsFilter() is HeloControlsFilter;
+            holdFlies = !OnGround(ac);
+            holdHeading = Flat(nose);
+            if (holdHeading == Vector3.zero) holdHeading = Flat(v.normalized);
+            if (holdHeading == Vector3.zero) holdHeading = Flat(ac.cockpit.xform.up);       // straight up or down: where a pull takes it
+            holdLevel = handPitch = handTurn = false;
+            lookAheadAt = 0f;
+            string trouble = Trouble(ac);
+            if (trouble != null)
+            {
+                holdFlies = false;
+                return trouble;
+            }
+            if (!holdFlies) return null;
+            AimDir = nose;
+            if (helo || v.magnitude < 60f) AimHold(Mathf.Clamp(Elevation(nose), -10f, helo ? 5f : 10f));
+            return null;
+        }
+
+        private void AimHold(float elevation)
+        {
+            float e = elevation * Mathf.Deg2Rad;
+            AimDir = (holdHeading * Mathf.Cos(e) + Vector3.up * Mathf.Sin(e)).normalized;
+        }
+
+        /// <summary>Degrees above the horizon.</summary>
+        private static float Elevation(Vector3 v) { return Mathf.Asin(Mathf.Clamp(v.normalized.y, -1f, 1f)) * Mathf.Rad2Deg; }
+
+        /// <summary>The direction on the horizon; zero when it points almost straight up or down.</summary>
+        private static Vector3 Flat(Vector3 v)
+        {
+            v.y = 0f;
+            return v.magnitude > 0.17f ? v.normalized : Vector3.zero;
+        }
+
+        /// <summary>
+        /// Every frame while the editor is open. An aeroplane in flight levels off and then keeps its altitude: arranging the
+        /// HUD can take minutes, and it may have been opened in a dive. So does a rotorcraft that is fast enough to fly on its
+        /// wings (VL-49, UH-90). Helicopters, and anything as slow as one, keep the aim they have, which is what they do
+        /// anyway when the mouse is left alone; their height is the collective's business.
+        /// It climbs over what stands in its way, and to a safe height when it is very low (see Trouble).
+        /// The player may take over at any time: the aircraft then keeps the heading and the altitude it has been left with
+        /// and does not go back to the old ones, which may be behind the hill it was just pulled over. A stick that does not
+        /// come to rest in the middle has not taken over.
+        /// </summary>
+        private void HoldFlight(Aircraft ac)
+        {
+            bool pitch = handPitch, turn = handTurn;
+            handPitch = handTurn = false;
+            Rigidbody rb = ac.CockpitRB();
+            if (!holdFlies || rb == null || holdHeading == Vector3.zero || OnGround(ac)) return;
+            Vector3 v = rb.linearVelocity, front = ac.cockpit.xform.forward;
+            float speed = v.magnitude;
+            bool rotor = ac.GetControlsFilter() is HeloControlsFilter;
+            if (pitch || turn)
+            {
+                Vector3 to = Flat(speed < 60f || rotor && !holdLevel ? front : v);
+                if (to != Vector3.zero) holdHeading = to;
+                AimHold(Elevation(AimDir));
+            }
+            if (speed < SlowestLevel(rotor))
+            {
+                if (holdLevel) AimHold(rotor ? 0f : Mathf.Clamp(Elevation(AimDir), -10f, 10f));     // it may just have come out of a climb
+                holdLevel = false;
+                return;
+            }
+            float path = Elevation(v), nose = Elevation(front);
+            if (pitch) levelHold.Start(nose, path, nose);
+            else if (!holdLevel) levelHold.Start(Elevation(AimDir), path, nose);
+            else if (lastOut.GroundUrgency > 0f) levelHold.Forget();       // the ground has come up to it
+            holdLevel = true;
+            levelHold.Step(rb.position.GlobalY(), speed, path, nose, climbOver, Time.deltaTime);
+            AimHold(levelHold.Elevation);
+        }
+
+        /// <summary>The speed below which the level is not held: nothing but its nose is, as with a helicopter.</summary>
+        private float SlowestLevel(bool rotor) { return !rotor ? 60f : holdLevel ? 95f : 110f; }
+
+        /// <summary>
+        /// Four times a second: what the pilot has to have the aircraft back for, in time, or null. That is the throttle when
+        /// there is too little of it for level flight (LevelHold.Slowest), and the ground ahead: an aeroplane is taken over it
+        /// (climbOver), unless it cannot get that high; how high a helicopter flies is the pilot's business.
+        /// </summary>
+        private string Trouble(Aircraft ac)
+        {
+            Rigidbody rb = ac.CockpitRB();
+            if (!holdFlies || rb == null || OnGround(ac) || Time.time < lookAheadAt) return null;
+            bool first = lookAheadAt == 0f, rotor = ac.GetControlsFilter() is HeloControlsFilter;
+            lookAheadAt = Time.time + 0.25f;
+            climbOver = -90f;
+            Vector3 at = rb.position, v = rb.linearVelocity, way = Flat(v), to = holdHeading;
+            float speed = v.magnitude, over = new Vector2(v.x, v.z).magnitude, slowest = rotor ? 95f : 60f;     // see SlowestLevel
+            // slower than 60 m/s a jet that can hover stands on its nozzles, and its wing says nothing
+            if (!rotor && speed > (ac.GetControlsFilter() != null && ac.GetControlsFilter().HasAutoHover() ? 60f : 30f))
+            {
+                Vector3 b = Quaternion.Inverse(rb.rotation) * v;
+                float limiter = AlphaLimiter(ac), own = AoALimitFor(ac);       // the player may have set a lower one
+                if (own > 0f && (limiter <= 0f || own < limiter)) limiter = own;
+                float needed = levelHold.Slowest(speed, Mathf.Atan2(-b.y, b.z) * Mathf.Rad2Deg, ac.gForce, limiter, first);
+                if (needed >= speed) return "too slow";
+                slowest = Mathf.Max(slowest, needed);
+            }
+            const string ground = "ground ahead";
+            int what = PhysicsLayers.AutopilotAvoid | PhysicsLayers.ShipsMask;
+            float height = at.y - GroundAt(at, what);
+            if (height < 0f)
+            {
+                // Inside one of the volumes that the game keeps its autopilots out of. They fit what stands in them, but the
+                // one over the big city is far higher than its roofs: from in there only the houses count.
+                what &= ~PhysicsLayers.ExclusionZonesMask;
+                height = at.y - GroundAt(at, what);
+            }
+            if (way == Vector3.zero) way = to;
+            if (way == Vector3.zero) return null;
+            if (speed < SlowestLevel(rotor)) return GroundAhead.Hit((a, b, low) => Highest(at, way, a, b, low, what), at.y, height, over, v.y) ? ground : null;
+            // where it flies now, and where it is turning to
+            bool turning = to != Vector3.zero && Vector3.Angle(way, to) > 5f, blocked;
+            climbOver = GroundAhead.Climb((a, b, low) =>
+            {
+                Vector2 one = Highest(at, way, a, b, low, what), other = turning ? Highest(at, to, a, b, low, what) : one;
+                return other.y > one.y ? other : one;
+            }, at.y, height, Mathf.Max(30f, over), speed - slowest, Elevation(v), out blocked);
+            return blocked ? ground : null;
+        }
+
+        /// <summary>How high the ground, the sea or a ship is there: straight down from high above, as the game's autopilot looks.</summary>
+        private static float GroundAt(Vector3 p, int what)
+        {
+            RaycastHit hit;
+            p.y = Datum.LocalSeaY;
+            return Physics.Linecast(p + Vector3.up * 5000f, p, out hit, what, QueryTriggerInteraction.Ignore) ? hit.point.y : p.y;
+        }
+
+        /// <summary>
+        /// The highest place between two distances on the way (see GroundAhead.Strip): a box somewhat wider than the aircraft,
+        /// and more so further away, is let down on that part of it.
+        /// </summary>
+        private Vector2 Highest(Vector3 at, Vector3 way, float from, float to, float floor, int what)
+        {
+            RaycastHit hit;
+            Vector3 p = at + way * ((from + to) * 0.5f);
+            p.y = Datum.LocalSeaY + 5000f;
+            floor = Mathf.Max(floor, Datum.LocalSeaY);
+            if (floor >= p.y || !Physics.BoxCast(p, new Vector3(halfSpan + 5f + Mathf.Min(10f, to * 0.05f), 0.5f, (to - from) * 0.5f), Vector3.down, out hit, Quaternion.LookRotation(way), p.y - floor,
+                                 what, QueryTriggerInteraction.Ignore)) return new Vector2(to, floor);
+            return new Vector2(Mathf.Clamp(Vector3.Dot(hit.point - at, way), from, to), hit.point.y);
+        }
+
+        private static bool OnGround(Aircraft ac)
+        {
+            return ac.radarAlt < ac.definition.spawnOffset.y + 1f;  // same test the stock code uses
         }
 
         // ------------------------------------------------------------------ third-person view on / off
@@ -431,6 +719,9 @@ namespace MouseAimFlight
 
         private void OnDestroy()
         {
+            CloseHudEditor();
+            hudEditor.ReturnMouse(true);
+            hudEditor.SaveAgain(true);
             RestoreHudMode();
             RestoreHudFixes();
         }
@@ -441,17 +732,23 @@ namespace MouseAimFlight
         /// third-person view the HUD is kept upright, and with the Fixed layout pinned to the screen centre; the
         /// game's nose symbol (waterline) is then hidden and the mod's nose cross marks the nose instead.
         /// </summary>
-        public void AdjustHud(FlightHud hud, Transform center, GameObject pitchCenter)
+        public void AdjustHud(FlightHud hud, Transform center, Component compass, GameObject pitchCenter)
         {
+            Transform ladder = pitchCenter != null ? pitchCenter.transform : null;
             bool inView = HudUprightInView();
-            HudLayout layout = Settings.ThirdPersonHudLayout.Value;
+            HudLayout layout = Layout;
+            bool drawn = WtViewDrawn();
+            // the corner panels are on screen with either HUD, so also before and during the cockpit start-up sequence
+            if (drawn) hudParts.Panels(hud);
+            else hudParts.RestorePanels();
             // what the classic HUD lacks in an outside view, with every layout
-            if (WtViewDrawn() && center != null && hud.LegacyHUDVisible)
+            if (drawn && center != null && hud.LegacyHUDVisible)
             {
                 CentreHudBlocks(center);
                 ShowWeaponPanel();
+                hudParts.FlightData(center, compass, ladder);
             }
-            else RestoreHudFixes();
+            else RestoreFlightData();
             // nothing to lay out while the game keeps its classic flight symbols off (cockpit HUD mode)
             if (!inView || center == null || !hud.LegacyHUDVisible)
             {
@@ -464,7 +761,6 @@ namespace MouseAimFlight
             // now would carry the marker and the ladder along if they hang under it, so both go back to where the
             // game put them.
             Vector3 nose = center.position;
-            Transform ladder = pitchCenter != null ? pitchCenter.transform : null;
             Quaternion ladderRot = ladder != null ? ladder.rotation : Quaternion.identity;
             center.rotation = Quaternion.identity;
             Transform fpm = hud.velocityVector != null ? hud.velocityVector.transform : null;
@@ -539,9 +835,7 @@ namespace MouseAimFlight
                 RestoreWeaponPanel();
                 return;
             }
-            CombatHUD ch = SceneSingleton<CombatHUD>.i;
-            LookUpHudFields();
-            GameObject panel = ch != null && weaponPanelField != null ? weaponPanelField.GetValue(ch) as GameObject : null;
+            GameObject panel = HudParts.WeaponPanel(SceneSingleton<CombatHUD>.i);
             if ((object)weaponPanelShown != null && weaponPanelShown != panel) RestoreWeaponPanel();
             if (panel == null) return;
             if (!panel.activeSelf)
@@ -558,18 +852,26 @@ namespace MouseAimFlight
             weaponPanelShown = null;
         }
 
-        /// <summary>The game's private HUD fields the two checks above read; looked up once (a miss is logged by Harmony).</summary>
-        private static void LookUpHudFields()
+        /// <summary>
+        /// The game is about to read the place of one of the corner panels (see ThreatListPlacePatch): its own places and
+        /// sizes for that long.
+        /// </summary>
+        public void PanelsForGame(bool gameLayout)
         {
-            if (hudFieldsLooked) return;
-            hudFieldsLooked = true;
-            weaponStateField = AccessTools.Field(typeof(CombatHUD), "weaponState");
-            weaponPanelField = AccessTools.Field(typeof(CombatHUD), "topRightPanel");
+            if (gameLayout) hudParts.RestorePanels();
+            else if (WtViewDrawn() && SceneSingleton<FlightHud>.i != null) hudParts.Panels(SceneSingleton<FlightHud>.i);
         }
 
-        /// <summary>Undoes what the mod changed on the classic HUD for the third-person view.</summary>
+        /// <summary>Undoes what the mod changed on the game's HUD for the third-person view.</summary>
         private void RestoreHudFixes()
         {
+            hudParts.RestorePanels();
+            RestoreFlightData();
+        }
+
+        private void RestoreFlightData()
+        {
+            hudParts.RestoreFlightData();   // first: it noted the blocks' place after CentreHudBlocks had moved them
             RestoreHudBlocks();
             RestoreWeaponPanel();
         }
@@ -581,10 +883,7 @@ namespace MouseAimFlight
         /// </summary>
         private static bool GameGunReticleShown()
         {
-            CombatHUD ch = SceneSingleton<CombatHUD>.i;
-            if (ch == null) return false;
-            LookUpHudFields();
-            HUDWeaponState ws = weaponStateField != null ? weaponStateField.GetValue(ch) as HUDWeaponState : null;
+            HUDWeaponState ws = HudParts.WeaponSymbols(SceneSingleton<CombatHUD>.i);
             if (ws == null || !ws.isActiveAndEnabled) return false;
             return ws is HUDBoresightState || ws is PhysicalHUDBoresightState;
         }
@@ -639,6 +938,12 @@ namespace MouseAimFlight
             float dx, dy;
             if (!ReadMouse(cam, player, out dx, out dy)) return;
             if (dx == 0f && dy == 0f || Time.frameCount <= mouseGraceFrame) return;
+            if (!aimMode || FreeLook)
+            {
+                // the mouse only turns the camera here: its own sensitivity, on top of the common one
+                dx *= Settings.FreeLookSensitivity.Value;
+                dy *= Settings.FreeLookSensitivity.Value;
+            }
             Transform ct = cam.transform;
             if (!aimMode)
             {
@@ -715,7 +1020,9 @@ namespace MouseAimFlight
         /// <summary>True when the instructor flies the local aircraft this physics step.</summary>
         public bool InstructorWanted()
         {
-            return Current != null && MouseAimActive(Current) && (view != ViewKind.None || Settings.HoldAimInOtherViews.Value);
+            if (Current == null) return false;
+            if (hudEditor.Open && holdFlies) return true;
+            return MouseAimActive(Current) && (view != ViewKind.None || Settings.HoldAimInOtherViews.Value);
         }
 
         /// <summary>Called right before PilotPlayerState.PlayerAxisControls: the controls still hold what the
@@ -770,6 +1077,15 @@ namespace MouseAimFlight
             else if (run)
             {
                 Settings.CopyTo(prm);
+                if (hudEditor.Open)
+                {
+                    prm.GroundAimYieldDistance = 0f;        // this aim is nobody's target
+                    // The hold levels off with a push, to an aim as far below the nose as LevelHold.PushReach. With settings that
+                    // make the instructor push less, or roll over and pull instead, a transport opened in a climb went on climbing.
+                    prm.MaxPush = Mathf.Max(prm.MaxPush, 0.4f);
+                    prm.PushAngle = Mathf.Max(prm.PushAngle, 25f);
+                    prm.PushRollLimit = Mathf.Max(prm.PushRollLimit, 35f);
+                }
                 prm.AoALimit = AoALimitFor(ac);
                 helo.Reset();
                 // the player's own pitch input: the instructor has to know when the pitch axis is not its own
@@ -786,9 +1102,13 @@ namespace MouseAimFlight
             {
                 // The stock code has already put the keyboard / joystick axes into the inputs: they take over per axis.
                 float dz = Settings.ManualOverrideDeadzone.Value;
+                bool pitched = manualPitch, turned = manualRoll || manualYaw;
                 inputs.pitch = Mix(o.Pitch, stockP, dz, out manualPitch);
                 inputs.roll = Mix(o.Roll, stockR, dz, out manualRoll);
                 inputs.yaw = Mix(o.Yaw, stockY, dz, out manualYaw);
+                // in earnest (four fifths of the axis are the player's then), or a gentle push that is over now
+                handPitch |= Mathf.Abs(stockP) > dz + 0.2f || pitched && !manualPitch;
+                handTurn |= Mathf.Max(Mathf.Abs(stockR), Mathf.Abs(stockY)) > dz + 0.2f || turned && !manualRoll && !manualYaw;
                 lastOut = o;
                 lastInstructorTime = Time.time;
             }
@@ -912,7 +1232,7 @@ namespace MouseAimFlight
             st.AngularVelocity = rb.angularVelocity;
             st.Velocity = rb.linearVelocity;
             st.RadarAltitude = ac.radarAlt;
-            st.OnGround = ac.radarAlt < ac.definition.spawnOffset.y + 1f; // same test the stock code uses
+            st.OnGround = OnGround(ac);
             st.GearDown = ac.gearDeployed;
             float rho = ac.airDensity > 0.01f ? ac.airDensity : 1.225f;
             float v = rb.linearVelocity.magnitude;
@@ -935,6 +1255,7 @@ namespace MouseAimFlight
                 float maxRollSpeed = ReadFloat(fbwMaxRollSpeedField, fbw, 1f);
                 float fbwCorner = ReadFloat(fbwCornerField, fbw, corner > 1f ? corner : 150f);
                 float qf = fbwCorner > 1f ? v * v * rho / (fbwCorner * fbwCorner * 1.225f) : 1f;
+                st.FbwQ = qf;
                 st.RollRatePerStick = maxRoll * Mathf.Clamp(qf / Mathf.Max(maxRollSpeed, 1e-3f), 0.5f, 1f);
                 // ... and pitch rate target = stick * gLimitPositive * 9.81 / max(V, 0.75 * cornerSpeed), times
                 // clamp(q, 0.3, 1) below its corner-speed dynamic pressure; with the flight assist off and q <= 1.2
@@ -1047,16 +1368,23 @@ namespace MouseAimFlight
                 case AoAProtectionMode.Off:
                     return 0f;
                 default:
-                    ControlsFilter cf = ac.GetControlsFilter();
-                    ControlsFilter.FlyByWire fbw = cf != null ? cf.GetFlyByWire() : null;
-                    if (fbw == null || !fbw.Enabled) return Settings.AoALimit.Value;
                     // The fly-by-wire's own alpha limiter is soft (strength 0.1-0.2): full stick still pulled a PB-22
                     // to 19 deg against its 15 deg limiter, where it rolled off into the turn by itself. Hold the
                     // aircraft's own limit (the F-4E's is 27 deg, far beyond what it uses).
-                    if (fbwAlphaLimiterField == null) fbwAlphaLimiterField = AccessTools.Field(typeof(ControlsFilter.FlyByWire), "alphaLimiter");
-                    float lim = ReadFloat(fbwAlphaLimiterField, fbw, 0f);
-                    return lim > 1f ? lim : 0f;
+                    float lim = AlphaLimiter(ac);
+                    return lim < 0f ? Settings.AoALimit.Value : lim;
             }
+        }
+
+        /// <summary>The angle of attack at which the fly-by-wire steps in, in degrees; 0 when it does not, -1 without one.</summary>
+        private static float AlphaLimiter(Aircraft ac)
+        {
+            ControlsFilter cf = ac.GetControlsFilter();
+            ControlsFilter.FlyByWire fbw = cf != null ? cf.GetFlyByWire() : null;
+            if (fbw == null || !fbw.Enabled) return -1f;
+            if (fbwAlphaLimiterField == null) fbwAlphaLimiterField = AccessTools.Field(typeof(ControlsFilter.FlyByWire), "alphaLimiter");
+            float lim = ReadFloat(fbwAlphaLimiterField, fbw, 0f);
+            return lim > 1f ? lim : 0f;
         }
 
         private bool InstructorRecentlyActive()
@@ -1298,7 +1626,7 @@ namespace MouseAimFlight
         /// <summary>True while the game's HUD is shown upright in the third-person view (Fixed or Upright layout).</summary>
         private bool HudUprightInView()
         {
-            return WtViewDrawn() && Settings.ThirdPersonHudLayout.Value != HudLayout.Stock;
+            return WtViewDrawn() && Layout != HudLayout.Stock;
         }
 
         /// <summary>
@@ -1416,7 +1744,11 @@ namespace MouseAimFlight
         {
             Event e = Event.current;
             if (e == null || e.type != EventType.Repaint) return;
-            try { DrawHud(); }
+            try
+            {
+                DrawHud();
+                hudEditor.Draw();
+            }
             catch (Exception ex) { Fail("OnGUI", ex); }
         }
 
@@ -1446,7 +1778,7 @@ namespace MouseAimFlight
                 bool aimMode = MouseAimActive(Current);
                 bool hudVisible = GameFlightHudVisible();
                 // With the Fixed HUD layout the game's nose symbol is hidden, so the nose cross always marks the nose.
-                bool fixedHud = drawnView == ViewKind.ThirdPerson && hudVisible && Settings.ThirdPersonHudLayout.Value == HudLayout.Fixed;
+                bool fixedHud = drawnView == ViewKind.ThirdPerson && hudVisible && Layout == HudLayout.Fixed;
                 // Not with a gun selected: the game's gun reticle is drawn on the nose and the cross would cover it.
                 bool gunReticle = hudVisible && GameGunReticleShown();
                 if (!gunReticle && (fixedHud || (aimMode && (Settings.NoseCrossWithGameHud.Value || !hudVisible))))

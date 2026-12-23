@@ -12,7 +12,7 @@ The mod only writes the pilot's stick inputs. Everything after that — the game
 
 ## Features
 
-- **War Thunder style third-person view (F5)** — the camera follows the mouse. The white **aim circle** is where you want to fly; the green **nose cross** is where the nose currently points. The game's own flight HUD (altitude, speed, G, heading, weapons and ammo, countermeasures, RWR, target boxes) and the minimap stay on screen. By default the HUD is fixed to the screen centre and kept upright.
+- **War Thunder style third-person view (F5)** — the camera follows the mouse. The white **aim circle** is where you want to fly; the green **nose cross** is where the nose currently points. The game's own flight HUD (altitude, speed, G, heading, weapons and ammo, countermeasures, RWR, target boxes) and the minimap stay on screen. By default the HUD is fixed to the screen centre and kept upright. Its gauges and panels can be moved and resized with the mouse: press **F11** in this view ([Arranging the HUD](#arranging-the-hud-f11)).
 - **Cockpit mouse aim** — in first person the view follows the mouse and the aircraft follows the view.
 - **Stock views untouched** — the game's view cycle (**L**) still works as before. If you switch to another view while mouse aim is on, the aircraft keeps flying toward the last aim direction.
 - **Control toggle (I)** — switch between mouse aim and the stock flight controls at any time.
@@ -26,7 +26,7 @@ The mod only writes the pilot's stick inputs. Everything after that — the game
 
 - **Nuclear Option 0.35 or later** (Steam, Windows) — the update that moved the game to Unity 6. On game 0.34.x use [Mouse Aim Flight 1.4.0](../../releases/tag/v1.4.0); 1.5.0 and later do not load on the old game.
 - **BepInEx 5** (x64, Mono) installed in the game folder. If you already use other Nuclear Option mods, you most likely have it.
-- Optional: **BepInEx ConfigurationManager**, to change settings in-game with **F1**.
+- Optional: **BepInEx ConfigurationManager**, to change settings in-game with **F1**. In the NOMM mod manager it is listed as *BepInEx Configuration Manager*.
 
 ## Installation
 
@@ -41,7 +41,7 @@ The mod only writes the pilot's stick inputs. Everything after that — the game
    The default Steam location is `C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option`. You can find yours via Steam → right-click the game → *Manage* → *Browse local files*.
 4. Start the game and take off. Mouse aim is on by default; press **F5** for the third-person view.
 
-To check that it loaded, look for a line like `Mouse Aim Flight 1.5.1: 14/14 patches applied` in `BepInEx\LogOutput.log`.
+To check that it loaded, look for a line like `Mouse Aim Flight 1.5.2: 18/18 patches applied` in `BepInEx\LogOutput.log`.
 
 ### Updating
 
@@ -63,25 +63,40 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 |---|---|---|
 | **I** | Toggle flight control: mouse aim ⇄ stock controls (view is unchanged) | `1. General / ToggleKey` |
 | **F5** | Enter / leave the War Thunder style third-person view (with game HUD and minimap) | `2. View / ThirdPersonKey` |
+| **F11** (in the F5 view) | Arrange the HUD: move and resize its parts with the mouse; F11 or Esc again to finish | `2. View / HudEditorKey` |
 | **L** (game's "Switch view") | Stock view cycle, unchanged; in F5 view, L returns to the cockpit | game key bindings |
 | **Hold Left Alt** (or the game's Free Look binding) | Free look: flight direction is locked, the mouse only turns the camera | `2. View / FreeLookKey` |
 | **H** | View lock on / off: the camera stops following the mouse and the aim circle moves on screen | `2. View / ViewLockKey`, `ViewLockHold`, `ViewLockMode` |
 | Numpad 5 (game's "Center") | Reset the aim direction to where the nose points | `2. View / CenterRecentersAim` |
-| Mouse wheel / PageUp / PageDown | Third-person camera distance (as stock) | |
-| W/S, A/D, Q/E, joystick | Temporarily take over pitch / roll / yaw. While you pull or push yourself the instructor keeps the bank once the nose is near or past the circle, so the aircraft simply turns on | `6. Instructor / ManualOverrideDeadzone`, `ManualPitchHoldsBank` |
+| Mouse wheel | Third-person camera distance (as stock) | |
+| PageUp / PageDown | Zoom in / out: narrower / wider field of view, the camera stays where it is (as stock) | |
+| W/S, A/D, Q/E, joystick | Temporarily take over pitch / roll / yaw. While you pull or push by hand, the instructor keeps the bank once the nose is near or past the circle, so the aircraft simply keeps turning | `6. Instructor / ManualOverrideDeadzone`, `ManualPitchHoldsBank` |
 | **F10** | Save the last 60 s to `BepInEx\MouseAimFlight\flight_*.csv` | `5. HUD / RecorderKey` |
 
-Default keys avoid ones used by the game and by common mods (V is the game's "next countermeasure", F1 is ConfigurationManager, etc.). All keys and parameters can be changed live with **F1** (ConfigurationManager) or in `BepInEx\config\mouseaim.flight.instructor.cfg`.
+Default keys avoid ones used by common mods and, with two exceptions, by the game (V is the game's "next countermeasure", F1 is ConfigurationManager, etc.). **H** is also the game's *Toggle Hold Selected Units* since 0.35: ground vehicles of yours that are still selected stop when you lock the view, so change one of the two keys if you command vehicles. **F10** is also *Vote Kick No* while a vote is running. All keys and parameters can be changed live with **F1** (ConfigurationManager), or in `BepInEx\config\mouseaim.flight.instructor.cfg` while the game is closed.
 
-> Note: the setting descriptions inside the config file are currently in Chinese. The setting names are in English and are listed in this README.
+Language: the HUD layout window and the descriptions of the settings (in F1 and in the config file) are in Chinese when Windows is, and in English otherwise. With `1. General / Language` you can choose it yourself (`Auto`, `English`, `Chinese`); a change takes effect at the next start of the game. The names of the settings are English either way, and so are the mod's short in-game messages, like the game's own.
+
+## Arranging the HUD (F11)
+
+Press **F11** in the F5 view. Everything that can be moved gets a frame — blue where the game has it, orange once you have changed it, faint with a name if the part is not on the screen at the moment (the missile warning list, for example):
+
+- **Drag** a frame to move the part, turn the **mouse wheel** over it to resize it (50–200 %), **right click** it to put it back. Where frames overlap, the mouse takes the smallest one; the part you have just dragged or resized stays in hand for the wheel and the right button until the mouse moves on.
+- The window has the size of all the flight data in the middle, the size of all the corner panels, the free-look sensitivity, *Undo*, *Reset part*, *Reset all* and *Done*. Drag it by its title if it is in the way.
+- Parts: speed / angle of attack / g, altitude and climb rate, fuel, throttle, heading tape, pitch ladder, warnings, gear icon, the gauges only some aircraft have (nozzle, wing, reverse thrust, rotor, auto-hover and turret icons), clock, message lines, weapon panel, minimap, damage figure, missile warning list. What marks a place in the world — gun reticle, bomb sight, target boxes, radar warning icons, flight path marker — stays where the game draws it.
+
+While you arrange, the mouse belongs to the editor and the mod flies the aircraft, with the stock flight controls too: it levels off and flies straight on where the nose points, at one altitude. A turn you were in ends there. A helicopter keeps its heading and the pitch of its nose; its height is still up to the throttle. The fire button does nothing meanwhile (turrets set to automatic still engage by themselves). Throttle, keyboard and joystick still work: take over at any time, and the mod then keeps the heading and altitude you leave it with. An aeroplane climbs over hills in its way and stays up there; opened lower than about 100 m above the ground or the sea, it climbs to about 100 m first. The editor closes by itself and gives you the aircraft back in time when it cannot get over them or a helicopter comes too close to the ground ahead ("ground ahead"), and when there is too little throttle to stay up ("too slow"). Opened on the ground, the editor leaves the flying to you. **F11**, **Esc** or *Done* ends it; so does leaving the view, opening the map or losing the aircraft.
+
+Changes are saved as you make them: the next mission and the next start of the game have the HUD the way you left it. If the config file cannot be written at that moment, the window says so and the mod keeps trying. One arrangement counts for all aircraft and only for the F5 view; the cockpit keeps the game's own. *Reset all* brings the game's own layout back in one click, the arrangement and the two overall sizes (*Undo* takes that back as long as the window is open). The arrangement is one line in the config file, `2. View / ThirdPersonHudArrangement`, which you can pass on to somebody else; empty = every part where the game has it. The two overall sizes are settings of their own (`ThirdPersonHudScale`, `ThirdPersonPanelScale`): pass them on too if they are not 1.
 
 ## How to fly
 
 - **Take-off** — leave the mouse still (circle on the runway heading) and add throttle. Once you have speed, move the mouse up a little to rotate.
 - **Turning** — drag the circle where you want to go. Small offsets give a gentle coordinated turn; large offsets bank hard and pull. There are no thresholds that make it switch back and forth.
 - **Low flying** — put the circle on the horizon to hold altitude. Ground avoidance only stops unintended sinking (e.g. a steep turn at low level) and keeps at least 5 m (`GroundClearance`).
-- **Ground attack / kamikaze drones** — if your aim line hits the ground within 3 km (`GroundAimYieldDistance`), the mod assumes you mean it and ground avoidance does not pull up. The status line shows `AIM ON GROUND - NO AUTO PULL-UP`. Lift the circle after the attack!
-- **High-G manoeuvres** — the instructor limits the pull when your blood pressure starts dropping (`GLocProtection`); the status line shows `G LIMIT`. At the aircraft's angle-of-attack limit it holds that angle (status line `AOA LIMIT`) — pulling harder with the keyboard there only bleeds speed.
+- **Ground attack / kamikaze drones** — if your aim line hits the ground within 3 km (`GroundAimYieldDistance`), the mod assumes you mean it and ground avoidance does not pull up. Lift the circle after the attack!
+- **High-G manoeuvres** — the instructor limits the pull when your blood pressure starts dropping (`GLocProtection`). At the aircraft's angle-of-attack limit it holds that angle — pulling harder with the keyboard there only bleeds speed.
+- **Status text** — off by default. `5. HUD / ShowStatus` shows the mod's state in a screen corner (`StatusCorner`): flight control mode, view, free look, view lock, manual override, and what the protections are doing (`PULL UP`, `AIM ON GROUND - NO AUTO PULL-UP`, `G LIMIT`, `AOA LIMIT`).
 - **Tightening a turn with the keyboard** — holding pitch-up overrides the instructor's pitch (and its G and AoA limits). Let go before the nose reaches the circle; if you hold on, the aircraft keeps turning past it and comes back when you release.
 - **Diving** — if the target is a little below the nose (< 25°) it pushes over; steeper, it rolls inverted, pulls down and rolls upright again once the flight path has come round (the nose gets there first; it stays inverted for a moment with the nose already on the circle).
 - **Level flight** — the instructor aims the *nose*, not the velocity vector. To hold altitude, keep the circle slightly above the horizon.
@@ -110,17 +125,19 @@ Turn on `5. HUD / DebugOverlay` in F1 to see live values. Common adjustments:
 | Nose bobbing / wings rocking after small, quick mouse moves | Increase `AimPersistence` (0.5 → 0.8) |
 | Rocking side to side in fast dives / fine aiming | Increase `FineAimAngle` (3 → 4–6) or reduce `TurnSpeedCap` (1.2 → 1.0) |
 | Nose swinging left and right at high speed | Increase `RollRateTau` (0.5 → 0.8) |
-| Tail twitching / airframe buzzing in pitch at high speed | Increase `PitchSmoothing` (0.05 → 0.1) or reduce `PitchLeadFbw` |
-| Nose nodding / tail, canards or nozzles flapping in a hard turn (`AOA LIMIT` shown) | Reduce `7. Protection / AoAHoldGain` (2.5 → 1.5) or `6. Instructor / PitchRateSlew` (1.2 → 0.8) |
+| Tail twitching / airframe buzzing in pitch at high speed | Increase `PitchSmoothing` (0.05 → 0.1) or reduce `PitchLeadFbw` or `PitchBrake` |
+| Nose nodding / tail, canards or nozzles flapping in a hard turn (the status text shows `AOA LIMIT`) | Reduce `7. Protection / AoAHoldGain` (2.5 → 1.5) or `6. Instructor / PitchRateSlew` (1.2 → 0.8) |
 | Aircraft keeps turning past the circle while I hold pitch-up | That is `ManualPitchHoldsBank`; turn it off for the old behaviour (it then rolls around the circle) |
 | Small lateral corrections too slow | Increase `TurnGain` (0.6 → 1) or `YawGain` |
 | Nose bobbing / overshooting in pitch | Increase `LeadTime` or `PitchDamping`, or reduce `PitchGain` |
+| After a hard pull the nose keeps swinging up and down | Keep the game's *Flight Assist* on; increase `6. Instructor / PitchBrake` (0.055 → 0.08). 0 switches this brake off, as in 1.5.1 |
 | Rolling back and forth / overshooting bank | Reduce `RollGain`, or reduce `RollStopMargin` / increase `RollLagTime`; keep `LearnRollAuthority` on |
 | Rocking after lift-off | Increase `WingtipClearance` or reduce `RollGain` |
 | Large aircraft losing altitude in turns | Keep `SlowRollBankLimit` and `LearnRollAuthority` on |
 | Nose swinging during the take-off roll | Reduce `GroundYawGain` or increase `GroundYawSmoothing` |
 | Whole aircraft jittering | Increase `RateFilterTime` (0.06 → 0.1); keep `AngularAccelWeight = 0` |
 | Mouse too sensitive / not sensitive enough | `3. Mouse / Sensitivity` |
+| Free look too fast / too slow | `3. Mouse / FreeLookSensitivity` (multiplies `Sensitivity` while the mouse only turns the camera; aiming is not affected) |
 | Ground avoidance gets in the way at low level | Reduce `GroundClearance` / `GroundMargin`, or turn off `GroundAvoidance` |
 | Want auto pull-up even when aiming at the ground | `GroundAimYieldDistance = 0` |
 | G limit feels too early | Turn off `GLocProtection` |
@@ -128,13 +145,16 @@ Turn on `5. HUD / DebugOverlay` in F1 to see live values. Common adjustments:
 | Helicopter wobbles in forward flight | `8. Helicopter / TrackGain`, `AttitudeLead`, `MaxBank` |
 | Joystick noise counted as manual override | Increase `ManualOverrideDeadzone` |
 | F5 HUD should follow the nose / be stock | `2. View / ThirdPersonHudLayout` = `Upright` / `Stock` |
-| No G dimming in F5 view | `2. View / ThirdPersonGEffects = false` |
+| F5 HUD too large / too small, or something in the wrong place | **F11** in the F5 view ([Arranging the HUD](#arranging-the-hud-f11)). The two sizes for all parts are `2. View / ThirdPersonHudScale` (0.5–1.5) for the flight data in the middle and `ThirdPersonPanelScale` (0.5–1.5) for the corner panels |
+| Weapon panel and minimap too far in or out in F5 (ultrawide screens) | The game's own HUD settings: `Width` and `Height` under HMD SETTINGS |
+| You don't want the screen to dim under G in the F5 view | `2. View / ThirdPersonGEffects = false` |
 
 ## Compatibility and known limitations
 
 - Default parameters are calibrated from F-4E, PB-22, F-16, FS-20, KR-67 and SAH-46 flight records. Other aircraft learn their roll response in flight, but may still need tuning — flight records are very welcome.
 - Mods that replace an aircraft's flight-control system (the game's `ControlsFilter`) change how it answers the stick. The instructor copes (it works from measured angle of attack, g and roll response), but tell us about such mods when reporting a problem.
 - Tilt-rotor and other VTOL types are treated as fixed-wing aircraft.
+- The modded F-16M King Viper (1.2.7, listed for game 0.34.2) answers its tail more strongly in game 0.35. Its tail trembles slightly (about 8 Hz, the elevator by about ±0.05 of full travel, the nose by less than 0.1°), and after a violent manoeuvre at 160–200 m/s the nose can swing a few times before it settles. The tremble also comes with the instructor off and the stick released: with the default loadout from about 195 m/s, with the instructor on from about 165 m/s. With `PitchBrake = 0` (1.5.1's law) it is the same, and the swings are a little larger.
 - With TrackIR / Tobii head tracking, the cockpit view keeps head tracking and mouse aim works only in the F5 view.
 - Game 0.35 has two HUDs: the new cockpit HUD (projected in the cockpit, the default) and the classic screen HUD of earlier versions. The game draws the cockpit HUD only in the cockpit view, so while the F5 view is on the mod switches the game to its classic HUD and switches back when you leave the view. With `2. View / ThirdPersonGameHud = false` nothing is switched and the F5 view has no game HUD. After spawning on the ground the classic HUD appears in the F5 view only once the cockpit start-up sequence (it begins with the first throttle input and takes a few seconds) has finished; before that the game has not started its HUD at all. A radar or jamming warning icon, or a missile's notch indicator, that appears just before a view switch may keep its old form (or be missing) until it expires.
 - A few things exist only on the cockpit HUD, or only work in the cockpit view, and are absent in the F5 view: the terrain-warning flash (the warning sound still plays), the targeting-camera picture, the marks on vehicles under a hold order, and free aiming of a manually controlled turret (a selected target is tracked in any view). The EW-25's classic HUD has no approach angle-of-attack indexer.
@@ -156,7 +176,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -GameDir "C:\Program Files 
 
 ### Offline tests
 
-`tests/` contains closed-loop tests that compile the **same** `Instructor.cs` against a Unity math stub and fly it on simplified flight models built from the game's FBW code and fitted to real flight records (F-4E, PB-22, F-16, FS-20, SAH-46). They check signs, convergence, overshoot, tracking lag, noise rejection, ground avoidance, AoA and G-LOC protection and helicopter behaviour, and replay recorded flights.
+`tests/` contains closed-loop tests that compile the **same** `Instructor.cs` against a Unity math stub and fly it on simplified flight models built from the game's FBW code and fitted to real flight records (F-4E, PB-22, F-16, FS-20, C-75, SAH-46). They check signs, convergence, overshoot, tracking lag, noise rejection, ground avoidance, AoA and G-LOC protection, helicopter behaviour and the level flight while the HUD is arranged, and replay recorded flights. Ten aircraft with the pitch response measured in their flight records (FS-20 at three loads, FS-12, F-16, F-22, KR-67, VT-7, PB-22, CI-22) fly twelve hard manoeuvres each at seven speeds and three altitudes: ten seconds later none may still swing its nose by more than 25°/s, with a tail 0.8 and 1.4 times as effective either, and no stick may flap (go to and fro more than four times a second and travel more than a full deflection per second). Five of them fly the same fast and low with the elevator response identified from their records, where the tail may not flutter either (with a tail 1.3 times as effective the F-16's still does, slightly), and all have their nose pushed up while the aim rests.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\run.ps1
@@ -166,7 +186,7 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1
 
 ### In-game smoke test
 
-`tests\ingame\run-ingame.ps1` checks the mod against the installed game (Steam running, game closed). It builds the mod and a small test plugin into a private BepInEx folder under `%TEMP%` — the game's own `BepInEx\plugins` is not touched — starts the game straight into a free-flight mission, spawns an aircraft in the air, flies it on the instructor (level, two turns, a dive and recovery), goes through the cockpit view, the F5 view with each HUD layout, Switch View and the stock chase view, and writes a log, screenshots and a flight record to `tests\ingame\results\run_<time>`. About 90 seconds. `-Aircraft <prefab name>` picks another aircraft (`AttackHelo1`, `Fighter1`, `SmallFighter1`, `QuadVTOL1` …; for rotorcraft add `-Altitude 300 -Speed 20`). `-Ground` runs the other scenario instead: the aircraft comes out of a hangar the way the game spawns it, and the F5 view is checked before, during and after the cockpit start-up sequence. `-Hud` runs the HUD checks instead: the three settings of the game's weapons display in the cockpit and in the F5 view, the gun reticle with every HUD layout, and the gun hit markers.
+`tests\ingame\run-ingame.ps1` checks the mod against the installed game (Steam running, game closed). It builds the mod and a small test plugin into a private BepInEx folder under `%TEMP%` — the game's own `BepInEx\plugins` is not touched — starts the game straight into a free-flight mission, spawns an aircraft in the air, flies it on the instructor (level, two turns, a dive and recovery), goes through the cockpit view, the F5 view with each HUD layout, Switch View and the stock chase view, and writes a log, screenshots and a flight record to `tests\ingame\results\run_<time>`. About 90 seconds. `-Aircraft <prefab name>` picks another aircraft (`AttackHelo1`, `Fighter1`, `SmallFighter1`, `QuadVTOL1` …; for rotorcraft add `-Altitude 300 -Speed 20`). `-Ground` runs the other scenario instead: the aircraft comes out of a hangar the way the game spawns it, and the F5 view is checked before, during and after the cockpit start-up sequence. `-Hud` runs the HUD checks instead: the three settings of the game's weapons display in the cockpit and in the F5 view, the gun reticle with every HUD layout, and the gun hit markers. `-Size` checks the size settings of the F5 view's HUD (every part at the size and place asked for with each weapon's symbols, across the big map and the HUD layouts, and the game's own sizes back in the cockpit) and the free-look sensitivity; together with `-Ground` the sizes before, during and after the start-up sequence. `-Layout` checks the HUD layout editor with a simulated mouse: every part dragged, resized and put back, undo and the sliders, all the ways out of it, no shot and a steady flight while it is open, other screen sizes, the saved text, and the game's own layout in the cockpit. `-Hold` checks only how the aircraft is flown meanwhile (levels off, keeps heading and altitude) and saves a flight record of it. `-Hills` puts blocks of ground in its way: a hill to climb over, a wall nothing gets over, and then a joystick that rests off centre and a closed throttle. `-Swing` throws the aim about at three speeds (pull-ups, up and down, the HUD layout editor opened in a dive, a 170° turn) and checks that the nose is calm again afterwards (in the turn, that the tail is), and that the stick does not follow the recoil of the guns; `-Heavy` hangs the heaviest weapons on the aircraft and fills the tanks, and with `-Replay "<csv>|<from>|<to>"` it flies the aim of a flight record first, twice. `-Rough` flies straight and level in the strongest turbulence a mission can have, and at 330 m/s low over the sea, where the game shakes the air by itself: the stick must not answer every gust. `-Keep` checks that an arrangement outlives the mission and the game: `-Keep menu` arranges, goes back to the main menu and starts another mission in another aircraft; `-Keep edit`, `-Keep check` and `-Keep stock` do it over three starts of the game, each with the config file the one before has left in its results folder (`-SeedConfig`). Both end with *Reset all*. `-Texts` reads every text of the editor and every description of the settings: in the right language, and small enough for the window at four screen heights; `-Language English` or `-Language Chinese` starts any of these checks with that setting.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\ingame\run-ingame.ps1
@@ -188,6 +208,10 @@ Using the predicted attitude acts as built-in damping: when the aircraft is alre
 |---|---|
 | `plugin/src/Instructor.cs` | The instructor (control laws); no game dependencies, testable offline |
 | `plugin/src/MouseAimController.cs` | Mouse input, control toggle, F5 view, cockpit view, HUD markers, manual override |
+| `plugin/src/HudParts.cs`, `HudArrangement.cs` | The game's HUD in the F5 view: which part is what, sizes, the player's arrangement |
+| `plugin/src/HudEditor.cs` | The HUD layout editor (F11) |
+| `plugin/src/LevelHold.cs`, `GroundAhead.cs` | Level flight while the HUD is arranged, and the hills in its way; no game dependencies, testable offline |
+| `plugin/src/Lang.cs` | English or Chinese texts |
 | `plugin/src/FlightRecorder.cs` | Flight recorder |
 | `plugin/src/Patches.cs` | Harmony patches |
 | `plugin/src/Settings.cs` | All settings (including migration of old configs) |
@@ -199,6 +223,16 @@ Using the predicted attitude acts as built-in damping: when the aircraft is alre
 | `tests/data/` | Flight records used for calibration and replay |
 
 ## Changelog
+
+**1.5.2** — Arrange the F5 view's HUD yourself, HUD size, free-look sensitivity, no more nose swinging on agile fighters, setting descriptions in English, status text off by default. Needs game 0.35 or later.
+
+- **HUD layout editor (F11 in the F5 view).** Drag the gauges and panels of the game's HUD where you want them, resize them with the mouse wheel, right click to put them back; overall sizes, free-look sensitivity, undo and reset in the same window. Meanwhile the mod keeps the aircraft level, on its heading and at its altitude (a helicopter's height stays up to the throttle), climbs over hills in the way, and the fire button does nothing. One arrangement for all aircraft, saved in the config file, only for the F5 view. See [Arranging the HUD](#arranging-the-hud-f11).
+- **HUD size in the F5 view.** `2. View / ThirdPersonHudScale` sizes the flight data in the middle of the screen (speed, altitude, angle of attack, Mach and g, fuel and throttle, heading tape, pitch ladder), `ThirdPersonPanelScale` the panels in the corners (weapon and countermeasures, minimap and missile warning list, aircraft status), both from 0.5 to 1.5 with 1 = the game's size, the default. Since game 0.35 the game's own `HMD/HUD Text Scaling` and `Unit Icon Scaling` only affect its cockpit HUD; its `Width` and `Height` sliders move the weapon panel and the minimap in and out, in this view as well. Symbols that mark a place in the world (gun reticle and bomb sight, target boxes, flight path marker) keep their size, and the cockpit view is not changed. At a size other than 1 the pitch ladder's spacing no longer matches real angles on the screen.
+- **Free-look sensitivity.** `3. Mouse / FreeLookSensitivity` multiplies `Sensitivity` while the mouse only turns the camera: free look (in the F5 and the cockpit view), and looking around in the F5 view with the stock flight controls. 1 = as before.
+- **The nose no longer keeps swinging up and down on agile fighters.** After a hard pull or push an FS-20 could swing its nose up and down by 30–80°/s without coming to rest: for 18 seconds in a flight record at 7000 m and 620–750 km/h, at last with the aim circle standing still. The speed at which it happens depends on altitude and load; by the models the FS-12 and the modded F-16 and F-22 could do it too. The game's fly-by-wire moves the tail at a limited speed, so a nose that is turning ever faster cannot be stopped in time: it overshoots, and overshoots again on the way back. The instructor now looks at how fast the pitch rate is changing and eases the stick correspondingly earlier. In steady flight and gentle manoeuvres practically nothing changes. In the game, a fully loaded FS-20 flew the recorded mouse movement twice and then a programme of hard manoeuvres, about eight minutes in all: before, its nose swung five times for 10–23 seconds, at up to 70°/s; now not once, and it never turns faster than 25°/s. `6. Instructor / PitchBrake` sets how strong this is (0 = off, as before). It counts on the game's *Flight Assist*, which is on by default in these aircraft: with it switched off an agile fighter, the FS-12 above all, can still swing at low speed (below about 650 km/h near the ground, 850 km/h at 7000 m), though in the models less than a quarter as often as in 1.5.1.
+- **English and Chinese.** The descriptions of all settings, in F1 and in the config file, used to be in Chinese only. They and the new HUD layout window now follow the language of Windows: Chinese on a Chinese system, English on every other one. With `1. General / Language` you can choose it yourself.
+- **The status text is off by default.** The lines in the bottom-left corner (`FLIGHT MOUSE AIM [I]`, `VIEW COCKPIT`, `INSTRUCTOR IDLE` …) sat on the corner of the game's map and players asked for a way to remove them. There always was a setting, `5. HUD / ShowStatus`; it is now off by default, and an existing config is switched off once when updating. Turn it on again if you want the text (it then stays on); `StatusCorner` moves it to another corner. Nothing else changes: the keys, the aim circle and nose cross, and the mod's own messages where the game does not show its report line all work as before.
+- **A write-protected config file** no longer keeps the mod from starting.
 
 **1.5.1** — F5 view HUD fixes. Needs game 0.35 or later.
 

@@ -127,6 +127,7 @@ internal static class InstructorSim
             s.RollRatePerStick = m.MaxRoll;
             s.GForce = p.G;
             s.PitchRatePerStick = m.GLimit * 9.81f / Mathf.Max(m.Speed, m.Corner * 0.75f);
+            s.FbwQ = s.QRatio;
             InstructorOutput o = ins.Step(s, aim, prm, dt);
             if (o.PushMode) r.UsedPush = true;
             r.MaxUrgency = Mathf.Max(r.MaxUrgency, o.GroundUrgency);
@@ -329,6 +330,10 @@ internal static class InstructorSim
         F16Section(prm);
         AgileSection(prm);
         HeloSection();
+        HudArrangementTests.Run(Expect);
+        LevelHoldTests.Run(prm, Expect);
+        PitchSwingTests.Run(prm, Expect);
+        LangTests.Run(Expect);
 
         Console.WriteLine();
         Console.WriteLine(failures == 0 ? "ALL CHECKS PASSED" : failures + " CHECK(S) FAILED");
@@ -1088,7 +1093,7 @@ internal static class InstructorSim
         }
     }
 
-    private static InstructorParams Clone(InstructorParams p)
+    public static InstructorParams Clone(InstructorParams p)
     {
         return (InstructorParams)typeof(object).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(p, null);
     }
@@ -1107,6 +1112,7 @@ internal static class InstructorSim
         p.BankStartAngle = 2f;
         p.BankFullAngle = 12f;
         p.RudderLargeAngleFactor = 0.2f;
+        p.PitchBrake = 0f;
         return p;
     }
 }

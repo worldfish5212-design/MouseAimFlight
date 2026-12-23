@@ -32,8 +32,9 @@
 //     already rolled past the vertical, and the bank held while the player pulls or pushes himself
 // HeloInstructor (below) flies helicopters the War Thunder way: bearing and nose attitude from the aim, the
 // collective left to the player.
-// The measured angular acceleration (patent step 408) is supported but off by default: it is a second
-// derivative of the physics state and turns every jolt (gun recoil, buffet) into stick jitter.
+// The measured angular acceleration in the prediction (patent step 408) is supported but off by default: it is a second
+// derivative of the physics state and turns every jolt (gun recoil, buffet) into stick jitter. Only a nose that is turning
+// hard has it count, for the pitch channel (PitchBrake).
 //
 // Only UnityEngine.Vector2/Vector3/Quaternion/Mathf are used, so this file also builds against the math
 // stub in ..\..\tests for the offline closed-loop checks.
@@ -109,6 +110,7 @@ namespace MouseAimFlight
         public float AoALimit = 0f;             // deg, 0 = off (Nuclear Option's fly-by-wire limits AoA itself)
         public float AoAHoldGain = 2.5f;        // 1/s: pitch rate (deg/s) allowed per degree of angle of attack left below the limit
         public float PitchRateSlew = 1.2f;      // rad/s^2: how fast the pitch-rate demand may change (0 = no limit)
+        public float PitchBrake = 0.055f;       // s per rad/s^2: how far ahead the pitch rate is looked at, the further the faster it changes (0 = off)
         public bool ManualPitchHoldsBank = true; // while the player pulls or pushes himself, the bank is kept once the nose is near or past the aim
         public bool GroundAvoidance = true;
         public float GroundClearance = 5f;      // m of radar altitude the guard keeps free
@@ -132,6 +134,7 @@ namespace MouseAimFlight
         public float CornerSpeed;       // m/s (0 = unknown)
         public bool FlyByWire;          // the game's fly-by-wire filter is enabled on this aircraft
         public bool FbwActive;          // ... and processes the stick this step (some aircraft skip it on the ground)
+        public float FbwQ;              // dynamic pressure / the one at the fly-by-wire's own corner speed (0 = unknown)
         public float RollRatePerStick;  // rad/s the fly-by-wire roll channel asks per unit stick (0 = unknown)
         public float RollAuthority;     // learned RollAuthority for this aircraft (0 = use the parameter)
         public float RollRateEff;       // rad/s this aircraft actually settles at per unit stick, learned (0 = unknown)
@@ -198,6 +201,11 @@ namespace MouseAimFlight
         private bool hasPitchOut;
         private float pitchSlew;                // pitch stick after the slew limit
         private bool hasPitchSlew;
+        private float prevPitchRate, pitchAccel; // rad/s and rad/s^2 (low-passed), nose up
+        private bool hasPrevPitchRate;
+        private const float PitchAccelTime = 0.08f; // s: low-pass on the measured pitch acceleration (shorter, a firing gun shows in the stick)
+        private const float PitchBrakeMax = 0.25f; // s
+        private const float PitchBrakeFade = 1.35f; // dynamic pressure / the one at corner speed from which the brake gets weaker
         private float prevAoA, aoaRate;         // deg, deg/s (low-passed)
         private float pathRate;                 // deg/s the flight path turns nose-up in the pitch plane (averaged)
         private const float PathRateTime = 0.3f; // s
@@ -229,6 +237,7 @@ namespace MouseAimFlight
             hasGFilt = false;
             hasPitchOut = false;
             hasPitchSlew = false;
+            hasPrevPitchRate = false;
             hasPrevAoA = false;
             aoaRate = 0f;
             prevRollErrAbs = 0f;
@@ -565,10 +574,42 @@ namespace MouseAimFlight
                 hasPitchSlew = true;
             }
             else hasPitchSlew = false;
+            if (law140 && p.PitchBrake > 0f && !s.OnGround && s.FlyByWire && s.FbwActive && s.PitchRatePerStick > 0.02f)
+            {
+                pitchCmd = Mathf.Clamp(pitchCmd + PitchBrakeRate(s, p, dt) / s.PitchRatePerStick, -1f, 1f);
+                if (s.GLimit > 0f && -pitchCmd > pullCap) pitchCmd = -pullCap;
+            }
+            else hasPrevPitchRate = false;
             o.Pitch = pitchCmd;
             o.Roll = Mathf.Clamp(roll, -1f, 1f);
             o.Yaw = Mathf.Clamp(yaw, -1f, 1f);
             return o;
+        }
+
+        /// <summary>
+        /// How much further the nose will have been turned up (rad/s) before its pitch acceleration can be taken back. The
+        /// fly-by-wire asks for the pitch rate the stick wants, but the elevator has to travel for it, at 2 /s and no faster,
+        /// and with its rate error clamped the fly-by-wire has no damping left: a nose that is turning hard goes far past the
+        /// rate asked, and back, and so on. An FS-20 at 7000 m and 620 to 750 km/h swung up and down at 30 to 80 deg/s like
+        /// that for 18 s, in the end with the aim standing still (flight_20261223_174852.csv).
+        /// Taking back an acceleration takes the longer the larger it is: |q'| / (elevator rate x effectiveness), and half of
+        /// that is how far ahead the rate counts. So this grows with the square of the acceleration and is next to nothing in
+        /// ordinary flight. A fixed lead long enough to end the swinging (0.06 s) let the recoil of a gun through to the stick,
+        /// and made the tail flap in the model of an F-16 with a somewhat more effective tail.
+        /// Below the corner speed the elevator turns the nose less, by the dynamic pressure: the look ahead gets longer. Well
+        /// above it the swinging dies out by itself, and it is the loop of fly-by-wire and tail that has little to spare (the
+        /// F-16 and KR-67 turn the nose twice as hard at 6 Hz as slow movements suggest): there the look ahead fades quickly.
+        /// </summary>
+        private float PitchBrakeRate(AircraftState s, InstructorParams p, float dt)
+        {
+            float q = -(Quaternion.Inverse(s.Rotation) * s.AngularVelocity).x;
+            if (hasPrevPitchRate && dt > 1e-5f) pitchAccel = Mathf.Lerp(pitchAccel, (q - prevPitchRate) / dt, 1f - Mathf.Exp(-dt / PitchAccelTime));
+            else pitchAccel = 0f;
+            prevPitchRate = q;
+            hasPrevPitchRate = true;
+            float power = Mathf.Clamp(s.FbwQ > 0f ? s.FbwQ : 1f, 0.3f, 1f), above = s.FbwQ / PitchBrakeFade;
+            if (above > 1f) power = above * above * above;
+            return Mathf.Min(p.PitchBrake * Mathf.Abs(pitchAccel) / power, PitchBrakeMax) * pitchAccel;
         }
 
         /// <summary>

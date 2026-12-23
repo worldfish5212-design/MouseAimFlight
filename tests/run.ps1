@@ -20,7 +20,15 @@ $src = @(
     (Join-Path $PSScriptRoot 'AgileModel.cs'),
     (Join-Path $PSScriptRoot 'F4ETests.cs'),
     (Join-Path $PSScriptRoot 'HeloModel.cs'),
-    (Join-Path $root 'plugin\src\Instructor.cs')
+    (Join-Path $PSScriptRoot 'HudArrangementTests.cs'),
+    (Join-Path $PSScriptRoot 'LevelHoldTests.cs'),
+    (Join-Path $PSScriptRoot 'PitchSwingTests.cs'),
+    (Join-Path $PSScriptRoot 'LangTests.cs'),
+    (Join-Path $root 'plugin\src\Instructor.cs'),
+    (Join-Path $root 'plugin\src\HudArrangement.cs'),
+    (Join-Path $root 'plugin\src\LevelHold.cs'),
+    (Join-Path $root 'plugin\src\GroundAhead.cs'),
+    (Join-Path $root 'plugin\src\Lang.cs')
 )
 & $csc /nologo /target:exe /optimize+ /warn:3 "/out:$exe" @src
 if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }

@@ -26,6 +26,8 @@ internal abstract class CalibratedModel
     public abstract void Step(float pitchStick, float rollStick, float yawStick);
 
     public virtual float QRatio { get { return Speed * Speed / (ApCornerSpeed * ApCornerSpeed); } }
+    /// <summary>Dynamic pressure over the one at the fly-by-wire's own corner speed.</summary>
+    public virtual float FbwQ { get { return QRatio; } }
     /// <summary>rad/s of pitch rate the game's fly-by-wire asks per unit stick (what the mod works out from its values).</summary>
     public virtual float PitchRatePerStick { get { return 9f * 9.81f / Mathf.Max(Speed, 0.75f * ApCornerSpeed); } }
     /// <summary>Models with an atmosphere take the air density from the altitude of the record they fly.</summary>

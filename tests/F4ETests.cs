@@ -169,6 +169,7 @@ internal static class F4ETests
         s.GForce = m.G;
         s.GLimit = opt.GLimit;
         s.PitchRatePerStick = m.PitchRatePerStick;
+        s.FbwQ = m.FbwQ;
         if (opt.Old120)
         {
             s.RollAuthority = opt.OldAuthority;

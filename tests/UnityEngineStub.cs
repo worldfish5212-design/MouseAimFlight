@@ -11,6 +11,7 @@ namespace UnityEngine
         public const float Deg2Rad = PI / 180f;
         public const float Rad2Deg = 180f / PI;
         public static float Clamp(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
+        public static float MoveTowards(float a, float b, float d) { return Abs(b - a) <= d ? b : a + Sign(b - a) * d; }
         public static float Clamp01(float v) { return Clamp(v, 0f, 1f); }
         public static float Lerp(float a, float b, float t) { return a + (b - a) * Clamp01(t); }
         public static float InverseLerp(float a, float b, float v) { return a != b ? Clamp01((v - a) / (b - a)) : 0f; }
@@ -176,4 +177,8 @@ namespace UnityEngine
             return new Quaternion(q.x / n, q.y / n, q.z / n, q.w / n);
         }
     }
+
+    // for Lang.cs
+    public enum SystemLanguage { Chinese = 6, English = 10, ChineseSimplified = 40, ChineseTraditional = 41, Unknown = 42 }
+    public static class Application { public static SystemLanguage systemLanguage { get { return SystemLanguage.Unknown; } } }
 }
