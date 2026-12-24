@@ -18,6 +18,7 @@ using NuclearOption.Networking;
 using NuclearOption.PhysicalHUD;
 using NuclearOption.SavedMission;
 using UnityEngine;
+using UnityEngine.EventSystems;
 
 namespace MafProbe
 {
@@ -67,8 +68,14 @@ namespace MafProbe
                 else if (k == "hold") holdCheck = v == "1";
                 else if (k == "hills") hillCheck = v == "1";
                 else if (k == "swing") swingCheck = v == "1";
+                else if (k == "rolls") rollCheck = v == "1";
                 else if (k == "replay") replay = v;
+                else if (k == "scan") scan = v;
+                else if (k == "assistOff") assistOff = v == "1";
                 else if (k == "heavy") heavy = v == "1";
+                else if (k == "light") light = v == "1";
+                else if (k == "oneSided") oneSided = float.Parse(v, CultureInfo.InvariantCulture);
+                else if (k == "extra") extraMods = v == "1";
                 else if (k == "rough") roughCheck = v == "1";
                 else if (k == "keep") keep = v;
                 else if (k == "texts") textCheck = v == "1";
@@ -99,17 +106,27 @@ namespace MafProbe
         private string keep = "";
         private IntPtr front;           // the window somebody was working in when the test was started
         private int gaveWay;
+        private bool inFront;
 
         /// <summary>
         /// Somebody may be working at the computer while a test runs: the window they were in comes back to the front as soon as
         /// the game has pushed itself there, and the game is silent. Without the focus Unity shows the cursor in the game's
-        /// window whatever the game wants; here the game's word counts, as it does in front.
+        /// window whatever the game wants; here the game's word counts, as it does in front. And when somebody gets into the
+        /// game's window by mistake, the space bar or Enter must not press its buttons (once they left the faction in mid-flight).
         /// </summary>
         private void StayBehind()
         {
             if (front == IntPtr.Zero) return;
             if (AudioListener.volume > 0f) AudioListener.volume = 0f;
-            if (Application.isFocused)
+            if (EventSystem.current != null) EventSystem.current.sendNavigationEvents = false;
+            uint process;       // not Application.isFocused: that stays true when the game's window is behind from the start
+            GetWindowThreadProcessId(GetForegroundWindow(), out process);
+            if (inFront != (process == GetCurrentProcessId()))
+            {
+                inFront = !inFront;
+                Msg("the game's window " + (inFront ? "has the focus: what is typed or clicked at the computer reaches the game" : "is behind"));
+            }
+            if (inFront)
             {
                 if (gaveWay < 5 && Time.realtimeSinceStartup < 90f && GetForegroundWindow() != front && SetForegroundWindow(front)) gaveWay++;
             }
@@ -1078,6 +1095,15 @@ namespace MafProbe
             }
             if (player == null) { Msg("FAIL: no local player / mission after 420 s"); yield break; }
             Msg("mission running, local player found; gameState=" + GameManager.gameState);
+            if (extraMods && !fromMenu)
+            {
+                fromMenu = true;
+                IEnumerator again = FromTheMenu();
+                while (again.MoveNext()) yield return again.Current;
+                again = Run();
+                while (again.MoveNext()) yield return again.Current;
+                yield break;
+            }
             TakeInput();
             yield return new WaitForSecondsRealtime(6f);
 
@@ -1132,8 +1158,8 @@ namespace MafProbe
             }
             else
             {
-                Loadout loadout = sizeCheck ? VariedLoadout(def.unitPrefab) : heavy ? HeavyLoadout(def.unitPrefab) : new Loadout();     // empty = the aircraft's default one
-                Aircraft spawned = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(player, def.unitPrefab, loadout, heavy ? 1f : 0.7f, default(LiveryKey), gp, rot, rot * Vector3.forward * speed, null, hq, "MAFPROBE", 1f, 1f);
+                Loadout loadout = sizeCheck ? VariedLoadout(def.unitPrefab) : heavy ? HeavyLoadout(def.unitPrefab) : light ? LightLoadout(def.unitPrefab) : new Loadout();     // empty = the aircraft's default one
+                Aircraft spawned = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(player, def.unitPrefab, loadout, heavy ? 1f : light ? 0.15f : 0.7f, default(LiveryKey), gp, rot, rot * Vector3.forward * speed, null, hq, "MAFPROBE", 1f, 1f);
                 Msg("SpawnAircraft returned " + (spawned != null ? spawned.name : "null"));
             }
             t = Time.realtimeSinceStartup;
@@ -1165,9 +1191,9 @@ namespace MafProbe
                 while (z.MoveNext()) yield return z.Current;
                 yield break;
             }
-            if ((layoutCheck || holdCheck || hillCheck || swingCheck || roughCheck || textCheck || keep.Length > 0) && !ground)
+            if ((layoutCheck || holdCheck || hillCheck || swingCheck || rollCheck || scan.Length > 0 || roughCheck || textCheck || keep.Length > 0) && !ground)
             {
-                IEnumerator l = layoutCheck ? LayoutScenario(cam) : holdCheck ? HoldScenario(cam) : hillCheck ? HillScenario(cam) : swingCheck ? SwingScenario(cam) : roughCheck ? RoughScenario(cam) : textCheck ? TextsScenario(cam) : KeepScenario(cam);
+                IEnumerator l = layoutCheck ? LayoutScenario(cam) : holdCheck ? HoldScenario(cam) : hillCheck ? HillScenario(cam) : swingCheck ? SwingScenario(cam) : rollCheck ? RollScenario(cam) : scan.Length > 0 ? ScanScenario(cam) : roughCheck ? RoughScenario(cam) : textCheck ? TextsScenario(cam) : KeepScenario(cam);
                 while (l.MoveNext()) yield return l.Current;
                 yield break;
             }

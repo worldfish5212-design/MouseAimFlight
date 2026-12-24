@@ -96,10 +96,17 @@ namespace MouseAimFlight
 
         // Roll response (authority and damping at corner-speed dynamic pressure), learned in flight.
         private readonly RollLearner rollLearner = new RollLearner();
+        private readonly AileronLearner ailerons = new AileronLearner();
+        private int aileronTries;
+        private float aileronNextTime;
+        private static FieldInfo rollRangeField, servoSpeedField;
         private readonly float[] aileronHist = new float[12];
         private readonly float[] rollRateHist = new float[12];
         private int histCount;
         private float lastFbwRoll = float.NaN;
+        private bool unassisted;               // the flight assist is off, or has been and the fly-by-wire is still changing over
+        private bool filterRan;                 // ... which it does only while the game runs its filter
+        private float lastLimited;
         private float halfSpan;                 // m, measured from the aircraft's meshes and colliders
         private int spanTries;
         private float spanNextTime;
@@ -119,7 +126,7 @@ namespace MouseAimFlight
         private bool unityMouseOk = true;
         private static FieldInfo hudCanvasField;
         private static FieldInfo flightAssistField;
-        private static FieldInfo fbwMaxRollField, fbwMaxRollSpeedField, fbwCornerField, cfMinSpeedField, cfMinAltField, fbwGLimitField, fbwMaxPitchField;
+        private static FieldInfo fbwMaxRollField, fbwMaxRollSpeedField, fbwCornerField, cfMinSpeedField, cfMinAltField, fbwGLimitField, fbwMaxPitchField, fbwLimitedField, fbwRollTrimField;
         private static bool fbwFieldsLooked;
         private Texture2D ringTex, whiteTex;
         private GUIStyle textStyle;
@@ -188,13 +195,19 @@ namespace MouseAimFlight
                 helo.Reset();
                 recorder.Clear();
                 rollLearner.Reset();
+                ailerons.Reset();
+                aileronTries = 0;
+                aileronNextTime = 0f;
                 histCount = 0;
                 lastFbwRoll = float.NaN;
+                unassisted = true;
+                filterRan = false;
                 halfSpan = 0f;
                 spanTries = 0;
                 spanNextTime = 0f;
             }
             UpdateHalfSpan(ac);
+            UpdateAileronSpeed(ac);
             if (!aimInit) InitAim(ac);
 
             CameraStateManager cam = SceneSingleton<CameraStateManager>.i;
@@ -1178,6 +1191,38 @@ namespace MouseAimFlight
             if (plausible || spanTries >= 10) Log.LogInfo("Half span of " + (ac.definition != null ? ac.definition.name : "aircraft") + ": " + halfSpan.ToString("0.0", CultureInfo.InvariantCulture) + " m (radius " + radius.ToString("0.0", CultureInfo.InvariantCulture) + " m)");
         }
 
+        /// <summary>
+        /// How quickly the ailerons turn, from the control surface with the most roll travel. Asked for again for a while when there
+        /// is none: an aircraft may still be put together. One without any (UH-90) keeps 0; helicopters do not use it.
+        /// Aircraft.controlSurfaces is no help (the game lists only its split air brakes there), nor are the children of the
+        /// aircraft alone: in flight its parts are taken out of it (AeroPart.CreateRB).
+        /// </summary>
+        private void UpdateAileronSpeed(Aircraft ac)
+        {
+            if (ailerons.Speed > 0f || aileronTries >= 5 || Time.time < aileronNextTime) return;
+            aileronTries++;
+            aileronNextTime = Time.time + 2f;
+            if (rollRangeField == null) rollRangeField = AccessTools.Field(typeof(ControlSurface), "rollRange");
+            if (servoSpeedField == null) servoSpeedField = AccessTools.Field(typeof(ControlSurface), "servoSpeed");
+            float most = 1f;    // deg
+            FindAilerons(ac, ref most);
+            if (ac.partLookup != null)
+                foreach (UnitPart part in ac.partLookup)
+                    if (part != null) FindAilerons(part, ref most);
+            if (ailerons.Speed > 0f || aileronTries >= 5) Log.LogInfo("Ailerons of " + (ac.definition != null ? ac.definition.name : "aircraft") + ": " + (ailerons.Speed > 0f ? (1f / ailerons.Speed).ToString("0.00", CultureInfo.InvariantCulture) + " s from neutral to a stop" : "none"));
+        }
+
+        private void FindAilerons(Component where, ref float most)
+        {
+            foreach (ControlSurface one in where.GetComponentsInChildren<ControlSurface>(true))
+            {
+                float range = Mathf.Abs(ReadFloat(rollRangeField, one, 0f)), speed = ReadFloat(servoSpeedField, one, 0f);   // deg, deg/s
+                if (range <= most || speed <= 0f) continue;
+                most = range;
+                ailerons.Speed = speed / range;
+            }
+        }
+
         private static float MeasureHalfSpan(Aircraft ac)
         {
             float best = 0f;
@@ -1259,29 +1304,44 @@ namespace MouseAimFlight
                 st.RollRatePerStick = maxRoll * Mathf.Clamp(qf / Mathf.Max(maxRollSpeed, 1e-3f), 0.5f, 1f);
                 // ... and pitch rate target = stick * gLimitPositive * 9.81 / max(V, 0.75 * cornerSpeed), times
                 // clamp(q, 0.3, 1) below its corner-speed dynamic pressure; with the flight assist off and q <= 1.2
-                // the stick asks for maxPitchAngularVel instead.
+                // the stick asks for maxPitchAngularVel instead. It changes over from one to the other within seconds, both ways.
                 float perStick = ReadFloat(fbwGLimitField, fbw, 9f) * 9.81f / Mathf.Max(v, 0.75f * Mathf.Max(fbwCorner, 1f));
                 if (qf < 1f) perStick *= Mathf.Clamp(qf, 0.3f, 1f);
-                if (qf <= 1.2f && !FlightAssistOn(ac)) perStick = ReadFloat(fbwMaxPitchField, fbw, perStick);
-                st.PitchRatePerStick = perStick;
+                bool assist = FlightAssistOn(ac);
+                float limit = assist || qf > 1.2f ? 1f : 0f, limited = Mathf.Lerp(ReadFloat(fbwLimitedField, fbw, limit), limit, Time.fixedDeltaTime);
+                unassisted = Instructor.StillUnassisted(assist, unassisted, limited, lastLimited, filterRan);
+                lastLimited = limited;
+                st.PitchRatePerStick = unassisted ? Mathf.Lerp(ReadFloat(fbwMaxPitchField, fbw, perStick), perStick, limited) : perStick;
+                st.PitchRateAssist = unassisted ? perStick : 0f;
                 // ControlsFilter.Filter skips the fly-by-wire below minSpeed or minAlt (most aircraft: on the ground).
-                st.FbwActive = ac.speed >= ReadFloat(cfMinSpeedField, cf, 25f) && ac.radarAlt >= ReadFloat(cfMinAltField, cf, 1f);
+                st.FbwActive = filterRan = ac.speed >= ReadFloat(cfMinSpeedField, cf, 25f) && ac.radarAlt >= ReadFloat(cfMinAltField, cf, 1f);
             }
             // What the learned roll response means at this speed: the roll rate the aircraft settles at per unit
             // stick (through the fly-by-wire roll channel: aileron = Lerp(stick, tightness * (R * stick - p), remap)).
-            if (Settings.LearnRollAuthority.Value && rollLearner.Valid && !isHelo)
+            if (Settings.LearnRollAuthority.Value && (rollLearner.Valid || ailerons.Valid) && !isHelo)
             {
                 float qr = st.QRatio > 0f ? st.QRatio : 1f;
-                st.RollAuthority = rollLearner.A;
-                st.RollDamping = rollLearner.B * Mathf.Sqrt(qr);
                 bool viaFbw = st.FlyByWire && st.FbwActive;
                 LookUpExtraFields();
                 float remap = viaFbw ? fbw.GetRemapFactor() : 1f;
                 float tight = viaFbw ? ReadFloat(fbwRollTightnessField, fbw, 1f) : 0f;
-                st.RollRateEff = RollLearner.SteadyRatePerStick(rollLearner.A, rollLearner.B, qr, viaFbw, remap, tight, st.RollRatePerStick);
+                if (rollLearner.Valid)
+                {
+                    st.RollAuthority = rollLearner.A;
+                    st.RollDamping = rollLearner.B * Mathf.Sqrt(qr);
+                    st.RollRateEff = RollLearner.SteadyRatePerStick(rollLearner.A, rollLearner.B, qr, viaFbw, remap, tight, st.RollRatePerStick);
+                }
+                if (ailerons.Valid)
+                {
+                    st.AileronPower = ailerons.A;
+                    st.AileronDamping = ailerons.B * Mathf.Sqrt(qr);
+                    st.AileronSpeed = ailerons.Speed;
+                    st.RollPush = ailerons.Push;
+                }
                 if (viaFbw)
                 {
                     st.FbwRemap = remap;
+                    st.RollTrim = remap * ReadFloat(fbwRollTrimField, fbw, 0f);
                     st.FbwRollTightness = tight;
                 }
             }
@@ -1303,6 +1363,8 @@ namespace MouseAimFlight
             cfMinAltField = AccessTools.Field(typeof(ControlsFilter), "minAlt");
             fbwGLimitField = AccessTools.Field(typeof(ControlsFilter.FlyByWire), "gLimitPositive");
             fbwMaxPitchField = AccessTools.Field(typeof(ControlsFilter.FlyByWire), "maxPitchAngularVel");
+            fbwLimitedField = AccessTools.Field(typeof(ControlsFilter.FlyByWire), "limitFactorSmoothed");
+            fbwRollTrimField = AccessTools.Field(typeof(ControlsFilter.FlyByWire), "rollTrim");
         }
 
         /// <summary>The aircraft's flight assist (off = the fly-by-wire takes the stick as a raw pitch rate at low speed).</summary>
@@ -1323,9 +1385,9 @@ namespace MouseAimFlight
         }
 
         /// <summary>
-        /// Feeds the roll-response learner (RollLearner): roll acceleration against the control-surface command
-        /// ~0.05 s earlier and the roll rate, in flight, below 3.5 g (hard pulls couple yaw and sideslip into the
-        /// roll and are left out).
+        /// Feeds the roll-response learners, in flight: roll acceleration against the control-surface command ~0.05 s earlier
+        /// (RollLearner) or against where the ailerons are (AileronLearner), and the roll rate. Hard pulls couple yaw and sideslip into
+        /// the roll, so nothing is learned beyond 3.5 g; there it only sees what else rolls the aircraft (AileronLearner.Push).
         /// </summary>
         private void UpdateRollLearner(Aircraft ac, Rigidbody rb, AircraftState st)
         {
@@ -1340,14 +1402,19 @@ namespace MouseAimFlight
             histCount++;
             float dt = Time.fixedDeltaTime;
             float speed = rb.linearVelocity.magnitude;
-            if (histCount < aileronHist.Length || dt <= 0f || st.OnGround || ac.radarAlt < 10f || speed < 50f) return;
-            if (ac.cockpit == null || ac.cockpit.IsDetached() || st.QRatio <= 0f || st.GForce > 3.5f) return;
+            ailerons.Turn(aileronHist[0], dt);
+            if (histCount < aileronHist.Length || dt <= 0f || st.OnGround || speed < 50f || ac.cockpit == null || ac.cockpit.IsDetached() || st.QRatio <= 0f)
+            {
+                ailerons.Push = 0f;
+                return;
+            }
             // Game 0.35 shakes the air below 25 m above sea level from 250 m/s (sea-skim turbulence): those
             // samples say nothing about the ailerons.
-            if (speed >= 250f && GlobalPositionExtensions.GlobalY(rb.position) <= 25f) return;
+            bool learn = ac.radarAlt >= 10f && !(st.GForce > 3.5f) && !(speed >= 250f && GlobalPositionExtensions.GlobalY(rb.position) <= 25f);
             int d = Mathf.Clamp(Mathf.RoundToInt(0.05f / dt), 1, aileronHist.Length - 2);
             float pdot = (rollRateHist[0] - rollRateHist[2]) / (2f * dt);    // centred on step k-1
-            rollLearner.Add(aileronHist[d], rollRateHist[1], pdot, st.QRatio, dt);
+            if (learn) rollLearner.Add(aileronHist[d], rollRateHist[1], pdot, st.QRatio, dt);
+            ailerons.Add(rollRateHist[1], pdot, st.QRatio, dt, learn);
         }
 
         private static float Mix(float auto, float manual, float deadzone, out bool overridden)
@@ -1465,6 +1532,10 @@ namespace MouseAimFlight
             r[c++] = ran && !lastWasHelo ? o.PitchCap : float.NaN;
             r[c++] = ran && !lastWasHelo ? o.RollHold : float.NaN;
             r[c++] = st.PitchRatePerStick;
+            r[c++] = st.AileronPower;
+            r[c++] = st.AileronDamping;
+            r[c++] = st.RollTrim;
+            r[c++] = st.RollPush;
             recorder.Commit();
         }
 
@@ -1522,6 +1593,7 @@ namespace MouseAimFlight
             h.AppendLine("# helicopter: " + FlightRecorder.DumpFields(heloPrm) + (Current != null ? ", rateScale=" + HeloRateScale(Current).ToString("0.00") : ""));
             h.AppendLine(string.Format(ci, "# rollLearned A={0} B={1} (valid={2}), halfSpan={3} m, hudLayout={4}, gLocProtection={5}",
                 rollLearner.A, rollLearner.B, rollLearner.Valid, halfSpan, Settings.ThirdPersonHudLayout.Value, Settings.GLocProtection.Value));
+            h.AppendLine(string.Format(ci, "# ailerons: speed={0} 1/s, learned A={1} B={2} (valid={3})", ailerons.Speed, ailerons.A, ailerons.B, ailerons.Valid));
             return h.ToString();
         }
 

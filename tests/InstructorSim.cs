@@ -333,6 +333,7 @@ internal static class InstructorSim
         HudArrangementTests.Run(Expect);
         LevelHoldTests.Run(prm, Expect);
         PitchSwingTests.Run(prm, Expect);
+        QuickRollTests.Run(prm, Expect);
         LangTests.Run(Expect);
 
         Console.WriteLine();
@@ -357,6 +358,7 @@ internal static class InstructorSim
 
         Func<float, bool, CalibratedModel> make = (v, g) => new PB22Model(v, g);
         InstructorParams old = Clone(prm);   // 1.2.0: no slow-roll bank limit, rudder not capped
+        old.Legacy152 = true;
         old.SlowRollBankLimit = false;
         old.RudderMaxError = 0f;
         const float W0 = 36.5f, W1 = 50f; // the left turn toward the enemy (game time 593-606 s)

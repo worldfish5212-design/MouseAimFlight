@@ -78,6 +78,8 @@ namespace MafProbe
         [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
         [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr h, ref WinPoint p);
         [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] private static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
@@ -452,6 +454,43 @@ namespace MafProbe
             Cfg("ThirdPersonPanelScale").BoxedValue = panels;
         }
 
+        private static IEnumerator ToTheMenu()
+        {
+            NuclearOption.Networking.NetworkManagerNuclearOption.i.Stop(true);      // what the pause menu's button does
+            yield return new WaitForSecondsRealtime(2f);
+            float t0 = Time.realtimeSinceStartup;
+            while (Time.realtimeSinceStartup < t0 + 60f && (!UnityEngine.SceneManagement.SceneManager.GetSceneByName("MainMenu").isLoaded || NuclearOption.Networking.NetworkManagerNuclearOption.IsLoadingScene)) yield return null;
+            yield return new WaitForSecondsRealtime(3f);
+        }
+
+        private bool StartMission(string name)
+        {
+            NuclearOption.SavedMission.Mission mission;
+            if (!NuclearOption.BuildScripts.CommandLineArgParser.TryLoadMission(name, out mission)) { Check(false, "no such mission"); return false; }
+            MissionManager.SetMission(mission, false);
+            NuclearOption.Networking.NetworkManagerNuclearOption.i.StartHost(new NuclearOption.Networking.HostOptions(NuclearOption.Networking.SocketType.Offline, GameState.SinglePlayer, mission.MapKey));
+            return true;
+        }
+
+        /// <summary>
+        /// This test goes straight into a mission, while the mod loader is still at work on the aircraft of the other mods. A
+        /// player comes from the main menu, when they are all there, and that makes a difference: with every mission the game
+        /// works out the lift of all the airfoils it knows by then, and an aircraft that comes later flies with the first of
+        /// them. So: wait for the aircraft, back to the menu, and the same mission again.
+        /// </summary>
+        private IEnumerator FromTheMenu()
+        {
+            string name = MissionManager.CurrentMission.Name;
+            float t0 = Time.realtimeSinceStartup;
+            while (!Encyclopedia.i.aircraft.Exists(d => d != null && d.unitPrefab != null && d.unitPrefab.name.IndexOf(wantAircraft, StringComparison.OrdinalIgnoreCase) >= 0) && Time.realtimeSinceStartup < t0 + 300f)
+                yield return new WaitForSecondsRealtime(1f);
+            yield return new WaitForSecondsRealtime(5f);
+            Msg("the aircraft is there after " + (Time.realtimeSinceStartup - t0).ToString("0") + " s, " + Encyclopedia.i.aircraft.Count + " aircraft in all; once more from the main menu: " + name);
+            IEnumerator leave = ToTheMenu();
+            while (leave.MoveNext()) yield return leave.Current;
+            if (StartMission(name)) yield return new WaitForSecondsRealtime(3f);
+        }
+
         /// <summary>
         /// The arrangement over the end of the game, in three starts that hand on the config file (run-ingame.ps1 -SeedConfig).
         /// "edit" arranges, closes the editor, opens it again for one more change and quits in the middle of it. "check", which
@@ -537,20 +576,13 @@ namespace MafProbe
                     yield break;
                 }
                 string left = Arranged().Replace("map 0 0 1.1;", "map 0 0 1.15;");      // the last notch is not in the file yet
-                NuclearOption.Networking.NetworkManagerNuclearOption net = NuclearOption.Networking.NetworkManagerNuclearOption.i;
-                net.Stop(true);         // what the pause menu's button does
-                yield return new WaitForSecondsRealtime(2f);
-                float t0 = Time.realtimeSinceStartup;
-                while (Time.realtimeSinceStartup < t0 + 60f && (!UnityEngine.SceneManagement.SceneManager.GetSceneByName("MainMenu").isLoaded || NuclearOption.Networking.NetworkManagerNuclearOption.IsLoadingScene)) yield return null;
-                yield return new WaitForSecondsRealtime(3f);
+                IEnumerator leave = ToTheMenu();
+                while (leave.MoveNext()) yield return leave.Current;
                 Rewired.Mouse mouse = Rewired.ReInput.controllers.Mouse;
                 Check(!EditorOpen && (!Application.isFocused || !(bool)Get(Editor, "HoldsMouse") && (mouse == null || mouse.enabled)) && !OwnFlagSet && CursorManager.Visible && Arranged() == left && ArrangedOnDisk() == left,
                     "in the main menu (" + UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + "): " + EditorState() + ", " + Arranged() + ", in the file " + ArrangedOnDisk());
                 yield return Shot("main_menu");
-                NuclearOption.SavedMission.Mission mission;
-                if (!NuclearOption.BuildScripts.CommandLineArgParser.TryLoadMission("Free Flight - Heartland", out mission)) { Check(false, "no such mission"); yield break; }
-                MissionManager.SetMission(mission, false);
-                net.StartHost(new NuclearOption.Networking.HostOptions(NuclearOption.Networking.SocketType.Offline, GameState.SinglePlayer, mission.MapKey));
+                if (!StartMission("Free Flight - Heartland")) yield break;
                 yield return new WaitForSecondsRealtime(3f);
                 keep = "check";
                 wantAircraft = "SmallFighter1";

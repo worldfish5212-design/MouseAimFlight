@@ -1,5 +1,5 @@
-// The nose must not go on swinging after a hard manoeuvre, and the tail must not flap: Instructor.PitchBrakeRate on the
-// fly-by-wire aircraft as they were recorded in the game.
+// The nose must not go on swinging after a hard manoeuvre, with the game's flight assist on or off, and the tail must not flap:
+// Instructor.PitchBrakeRate on the fly-by-wire aircraft as they were recorded in the game.
 //
 // An aircraft here is its fly-by-wire (from the header of its flight records) and a pitch response fitted to them:
 // q' = -K elevator - M q + stiffness. How it is loaded makes a third of a difference; the FS-20 that swung for 18 s in
@@ -13,20 +13,32 @@ using UnityEngine;
 
 internal static class PitchSwingTests
 {
-    private static readonly string[] Aircraft =
+    internal static readonly string[] Aircraft =
     {
-        // name          corner fbwCorner P  D    g   rollV rollS tight aLim aStr | K    M    stiff | rollA rollB lift
-        "FS-20          ;180;155; 8;1.0 ;9  ; 5;300;0.5 ;25;0.08; 7.8; 0.3; 1.0;7.2 ;0.4;0.0235",
-        "FS-20, light   ;180;155; 8;1.0 ;9  ; 5;300;0.5 ;25;0.08;10.5; 0.7; 1.5;7.4 ;0.9;0.0235",
-        "FS-20, loaded  ;180;155; 8;1.0 ;9  ; 5;300;0.5 ;25;0.08; 6.0; 0.0; 0.0;7.2 ;0.4;0.0235",
-        "FS-12          ;180;160;10;1.0 ;9  ; 6;300;0.75;27;0.10; 9.0; 0.5;-0.9;5.0 ;0.7;0.0235",
-        "F-16           ;170;175;12;1.6 ;9  ; 4;210;0.45;32;0.02; 7.8; 0.0;-0.3;4.5 ;0.2;0.0235",
-        "F-22           ;170;140; 7;1.22;9.5;10;210;1.1 ;31;0.05; 9.0; 0.3; 0.0;6.0 ;0.8;0.0235",
-        "KR-67          ;180;160; 6;1.5 ;9  ;10;300;0.2 ;27;0.05; 9.2; 0.5; 2.7;4.7 ;1.1;0.0235",
-        "VT-7           ;160;160;10;0.8 ;8  ; 8;250;0.2 ;15;0.08;12.3; 2.0; 7.7;6.0 ;1.0;0.0300",
-        "PB-22          ;180;200;10;2.0 ;8  ; 6;200;0.3 ;15;0.20; 3.0; 1.1; 2.2;2.0 ;1.5;0.0235",
-        "CI-22          ; 90;110;10;0.4 ;6  ;10;200;0.2 ;10;0.10;26.5;10.8;31.0;5.4 ;2.4;0.0700"
+        // name          corner fbwCorner P  D    g   rollV rollS tight aLim aStr | K    M    stiff | rollA rollB lift | roll trim: rate, limit
+        "FS-20          ;180;155; 8;1.0 ;9  ; 5;300;0.5 ;25;0.08; 7.8; 0.3; 1.0;7.2 ;0.4;0.0235;0.05;1   ",
+        "FS-20, light   ;180;155; 8;1.0 ;9  ; 5;300;0.5 ;25;0.08;10.5; 0.7; 1.5;7.4 ;0.9;0.0235;0.05;1   ",
+        "FS-20, loaded  ;180;155; 8;1.0 ;9  ; 5;300;0.5 ;25;0.08; 6.0; 0.0; 0.0;7.2 ;0.4;0.0235;0.05;1   ",
+        "FS-12          ;180;160;10;1.0 ;9  ; 6;300;0.75;27;0.10; 9.0; 0.5;-0.9;5.0 ;0.7;0.0235;0.05;0.10",
+        "F-16           ;170;175;12;1.6 ;9  ; 4;210;0.45;32;0.02; 7.8; 0.0;-0.3;4.5 ;0.2;0.0235;0.05;1   ",
+        "F-22           ;170;140; 7;1.22;9.5;10;210;1.1 ;31;0.05; 9.0; 0.3; 0.0;6.0 ;0.8;0.0235;0.05;1   ",
+        "KR-67          ;180;160; 6;1.5 ;9  ;10;300;0.2 ;27;0.05; 9.2; 0.5; 2.7;4.7 ;1.1;0.0235;0.10;0.10",
+        "VT-7           ;160;160;10;0.8 ;8  ; 8;250;0.2 ;15;0.08;12.3; 2.0; 7.7;6.0 ;1.0;0.0300;0.05;0.05",
+        "PB-22          ;180;200;10;2.0 ;8  ; 6;200;0.3 ;15;0.20; 3.0; 1.1; 2.2;2.0 ;1.5;0.0235;0.03;0.10",
+        "CI-22          ; 90;110;10;0.4 ;6  ;10;200;0.2 ;10;0.10;26.5;10.8;31.0;5.4 ;2.4;0.0700;0.05;0.05"
     };
+
+    // rad/s the stick asks of them with the game's flight assist off (the fly-by-wire's maxPitchAngularVel)
+    private static readonly float[] MaxPitch = { 0.7f, 0.7f, 0.7f, 0.9f, 0.8f, 1.25f, 0.75f, 1f, 0.5f, 1f };
+
+    // the aircraft the game delivers with it off, and that value
+    private static readonly string[] Unassisted =
+    {
+        "C-75           ;180;100;10;4.0 ;2.5;10;300;0.4 ;10;0.05; 3.1; 1.6; 4.5;0.75;1.0;0.0300;0.03;0.10",
+        "EW-25          ;120;130; 7;0.8 ;6  ; 3;100;0.25;10;0.05; 5.0; 0.5; 6.5;3.3 ;1.6;0.0400;0.03;0.10",
+        "SFB-81         ;180;100;20;2.0 ;4  ; 3;300;0.25;10;0.05; 1.7; 0.3; 0.8;3.1 ;2.1;0.0300;0.03;0.10"
+    };
+    private static readonly float[] UnassistedMaxPitch = { 0.2f, 0.3f, 0.3f };
 
     // The same, seen closer: what the elevator does to the pitch acceleration at once and one to five steps of 1/60 s later,
     // identified from flight records (R2 0.95 to 0.99). Quick movements count for more, and later, than the one number K has it.
@@ -40,7 +52,17 @@ internal static class PitchSwingTests
         "7; -0.43,11.20, 5.38,-4.65, 1.22, 0.13; 2.16; 9.0"         // full load, 3000 m
     };
 
-    private static AgileModel Make(string line, float speed, float alt)
+    /// <summary>The F-16M King Viper of game 0.35 with one of three loads: the fly-by-wire of "F-16" on Airframe.</summary>
+    internal static AgileModel Viper(int load, float speed, float alt)
+    {
+        AgileModel m = Make(Aircraft[4], speed, alt);
+        m.MaxRollAngVel = 3f;
+        m.YawTightness = 2.5f;
+        m.Parts = Airframe.KingViper(load);
+        return m;
+    }
+
+    internal static AgileModel Make(string line, float speed, float alt)
     {
         string[] x = line.Split(';');
         Func<int, float> f = i => float.Parse(x[i], CultureInfo.InvariantCulture);
@@ -48,6 +70,7 @@ internal static class PitchSwingTests
         m.ApCorner = f(1); m.FbwCorner = f(2); m.PFactor = f(3); m.DFactor = f(4); m.GLimit = f(5); m.MaxRollAngVel = f(6);
         m.MaxRollSpeed = f(7); m.RollTightness = f(8); m.AlphaLimiter = f(9); m.AlphaStrength = f(10);
         m.PitchPower = f(11); m.PitchDamp = f(12); m.PitchStiffness = f(13); m.RollA = f(14); m.RollB = f(15); m.LiftSlope = f(16);
+        m.TrimRate = f(17); m.TrimLimit = f(18);
         m.SetAltitudeForAir(alt);
         m.Alt = alt;
         m.Q = Quaternion.identity;
@@ -61,6 +84,9 @@ internal static class PitchSwingTests
     private static readonly float[,] Jumps = { { 8f, 0f }, { 12f, 0f }, { 18f, 0f }, { 40f, 0f }, { -20f, 0f }, { 8f, 10f }, { 18f, 20f }, { 0f, 60f }, { 10f, 120f } };
     private static readonly float[][] Throws = { new[] { 20f, -10f, 25f, -5f, 10f }, new[] { 10f, 20f, 30f, 40f, 50f }, new[] { 15f, -15f, 15f, -15f, 15f } };
     private static readonly float[] ThrowEvery = { 0.35f, 0.6f, 0.7f };
+
+    // where the game's flight assist makes a difference: dynamic pressure / the one at corner speed, and altitudes
+    private static readonly float[] Low = { 0.5f, 0.65f, 0.8f, 0.9f, 1f, 1.1f, 1.19f }, Heights = { 500f, 3500f, 7000f };
 
     // or the aim rests and something pushes the nose up, deg/s
     private static readonly float[] Pushes = { 15f, 30f };
@@ -78,10 +104,14 @@ internal static class PitchSwingTests
     private sealed class Case
     {
         public float[] Altitudes = { 500f, 5000f, 9000f }, Speeds = { 0.8f, 0.9f, 1f, 1.1f, 1.25f, 1.45f, 1.8f }; // times the fly-by-wire's corner speed
+        public float[] Q;                   // or, instead of the speeds, dynamic pressures (times the one at that speed)
         public float Tail = 1f;             // how effective the tail is, 1 = as recorded
         public string Seen;                 // a line of Identified
         public bool Pushed;                 // Pushes instead of the manoeuvres
+        public float Unassisted;            // > 0: the game's flight assist is off, and the stick then asks for this many rad/s
+        public bool Before;                 // the law of 1.5.2, which knew nothing of that
         public float Limit = 25f;           // deg/s of pitch rate that count as swinging
+        public QuickRollTests.Plane Rolls;  // it has ailerons that take time to turn, and is flown by the roll law of 1.5.3
     }
 
     private sealed class Count
@@ -104,12 +134,16 @@ internal static class PitchSwingTests
         Count n = new Count();
         double settled = 0;
         object gate = new object();
-        Parallel.For(0, c.Altitudes.Length * c.Speeds.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, z =>
+        int speeds = (c.Q ?? c.Speeds).Length;
+        Parallel.For(0, c.Altitudes.Length * speeds, new ParallelOptions { MaxDegreeOfParallelism = 4 }, z =>
         {
+            float alt = c.Altitudes[z / speeds], speed = corner * (c.Q == null ? c.Speeds[z % speeds] : Mathf.Sqrt(c.Q[z % speeds] * 1.225f / AgileModel.Density(alt)));
             for (int what = 0; what < kinds; what++)
             {
-                AgileModel m = Make(line, corner * c.Speeds[z % c.Speeds.Length], c.Altitudes[z / c.Speeds.Length]);
+                AgileModel m = c.Rolls != null ? c.Rolls.Make(speed, alt) : Make(line, speed, alt);
                 m.PitchPower *= tail;
+                m.Assist = c.Unassisted <= 0f;
+                m.MaxPitchAngVel = c.Unassisted;
                 if (close != null)
                 {
                     m.ElevatorResponse = Array.ConvertAll(close[1].Split(','), one => tail * float.Parse(one, CultureInfo.InvariantCulture));
@@ -129,7 +163,13 @@ internal static class PitchSwingTests
                         push = false;
                     }
                     Vector3 aim = c.Pushed ? Vector3.forward : Aim(what, t);
-                    InstructorOutput o = ins.Step(LevelHoldTests.State(m, 3000f), aim, prm, CalibratedModel.Dt);
+                    AircraftState s = LevelHoldTests.State(m, 3000f);
+                    if (c.Before)
+                    {
+                        s.PitchRateAssist = 0f;
+                        if (!m.Assist && m.FbwQ <= 1.2f) s.PitchRatePerStick = m.MaxPitchAngVel;
+                    }
+                    InstructorOutput o = ins.Step(s, aim, prm, CalibratedModel.Dt);
                     m.Step(o.Pitch, o.Roll, o.Yaw);
                     lo = Mathf.Min(lo, m.Alpha);
                     hi = Mathf.Max(hi, m.Alpha);
@@ -170,7 +210,7 @@ internal static class PitchSwingTests
                     if (turns >= 3 && late > n.Peak)
                     {
                         n.Peak = late;
-                        n.Worst = m.Speed.ToString("0") + " m/s at " + c.Altitudes[z / c.Speeds.Length].ToString("0") + " m, manoeuvre " + what;
+                        n.Worst = m.Speed.ToString("0") + " m/s at " + alt.ToString("0") + " m, manoeuvre " + what;
                     }
                 }
             }
@@ -179,7 +219,7 @@ internal static class PitchSwingTests
         return n;
     }
 
-    private static InstructorParams Copy(InstructorParams basic, float brake, float aoaLimit)
+    internal static InstructorParams Copy(InstructorParams basic, float brake, float aoaLimit)
     {
         InstructorParams p = InstructorSim.Clone(basic);
         p.PitchBrake = brake;
@@ -234,7 +274,7 @@ internal static class PitchSwingTests
             {
                 string line = Aircraft[int.Parse(seen.Substring(0, 1))];
                 Count n = Fly(line, prm, prm.PitchBrake, new Case { Altitudes = new[] { 500f, 2000f }, Speeds = new[] { 1.3f, 1.5f, 1.65f, 1.85f, 2f, 2.2f, 2.4f }, Seen = seen, Tail = tail });
-                // The F-16 has the least to spare: with its tail 1.3 times as effective 47 of the 168 flights go on with a tail to and fro by 0.1 at 6 Hz.
+                // The F-16 has the least to spare: with its tail 1.3 times as effective about 50 of the 168 flights go on with a tail to and fro by 0.1 at 6 Hz.
                 int few = tail > 1f && Name(line) == "F-16" ? 55 : 0;
                 expect(n.Swinging + n.Flapping == 0 && n.Fluttering <= few, string.Format(CultureInfo.InvariantCulture, "{0}, elevator response as identified x {1:0.0}, fast and low: {2} of {3} swinging, {4} flapping, {5} with a small flutter of the tail", Name(line), tail, n.Swinging, n.Flown, n.Flapping, n.Fluttering));
             }
@@ -264,5 +304,126 @@ internal static class PitchSwingTests
             worst = Mathf.Max(worst, a.LateRate);
         }
         expect(worst > 20f, "... and the model shows how it was in 1.5.1");
+
+        WithoutAssist(prm, expect);
+        WithAilerons(prm, expect);
+    }
+
+    /// <summary>
+    /// The aircraft above have ailerons that turn at once and are rolled by the law of 1.5.2, as in the game until the mod knows
+    /// what the ailerons do. Here they take their time, and it knows (for how it learns that see QuickRollTests).
+    /// </summary>
+    private static void WithAilerons(InstructorParams prm, Action<bool, string> expect)
+    {
+        foreach (bool assist in new[] { true, false })
+        {
+            int flown = 0, swinging = 0, flapping = 0;
+            foreach (QuickRollTests.Plane plane in QuickRollTests.Planes)
+            {
+                if (plane.Line == null || plane.Stalls) continue;   // no one number for what these ailerons do
+                int i = Array.FindIndex(Aircraft, one => one.StartsWith(plane.Line + " "));
+                Case c = assist ? new Case { Rolls = plane } : new Case { Rolls = plane, Altitudes = Heights, Q = Low, Unassisted = MaxPitch[i] };
+                Count n = Fly(Aircraft[i], prm, prm.PitchBrake, c);
+                flown += n.Flown;
+                swinging += n.Swinging;
+                flapping += n.Flapping;
+            }
+            expect(swinging + flapping == 0, "with ailerons that take time to turn, flight assist " + (assist ? "on: " : "off: ") + swinging + " of " + flown + " swinging, " + flapping + " flapping");
+        }
+    }
+
+    /// <summary>The game's flight assist off: below about corner speed the stick asks for up to three to five times the pitch rate.</summary>
+    private static void WithoutAssist(InstructorParams prm, Action<bool, string> expect)
+    {
+        Console.WriteLine();
+        Console.WriteLine("The same with the game's flight assist off, from half the dynamic pressure of corner speed to 1.2 times (flown, swinging, flapping, time to the aim):");
+        int swung = 0, flown = 0;
+        for (int i = 0; i < Aircraft.Length; i++)
+        {
+            Count was = Fly(Aircraft[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = MaxPitch[i], Before = true }), now = Fly(Aircraft[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = MaxPitch[i] });
+            Count on = Fly(Aircraft[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low });
+            foreach (Count n in new[] { was, now })
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "  {0,-24} {1,4} {2,4} {3,4}  {4:0.00} s  {5}", (n == was ? "1.5.2: " : "") + Name(Aircraft[i]), n.Flown, n.Swinging, n.Flapping, n.Settled, n.Peak > 0f ? "worst " + n.Peak.ToString("0") + " deg/s, " + n.Worst : ""));
+            expect(now.Swinging + now.Flapping == 0, Name(Aircraft[i]) + ", flight assist off: the nose comes to rest after a hard manoeuvre");
+            expect(Mathf.Abs(now.Settled - on.Settled) < 0.15f, string.Format(CultureInfo.InvariantCulture, "... and gets to the aim as quickly as with the assist on: {0:0.00} s, {1:0.00} s with it", now.Settled, on.Settled));
+            swung += was.Swinging;
+            flown += was.Flown;
+        }
+        expect(swung > 60, "the models show the swinging of 1.5.2 with the assist off: " + swung + " of " + flown);
+        for (int i = 0; i < Unassisted.Length; i++)
+        {
+            Count was = Fly(Unassisted[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = UnassistedMaxPitch[i], Before = true }), now = Fly(Unassisted[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = UnassistedMaxPitch[i] });
+            expect(now.Swinging <= was.Swinging && Mathf.Abs(now.Settled - was.Settled) < 0.005f, string.Format(CultureInfo.InvariantCulture, "{0}, which the game delivers like that, flies as in 1.5.2: {1:0.00} s to the aim, {2:0.00} s now; {3} and {4} of {5} swinging", Name(Unassisted[i]), was.Settled, now.Settled, was.Swinging, now.Swinging, now.Flown));
+        }
+
+        // Switched on again in the middle of a manoeuvre: the fly-by-wire takes seconds to change over, and all that time the
+        // stick still asks for more than with the assist on.
+        int past = 0, passed = 0;
+        flown = 0;
+        for (int i = 0; i < Aircraft.Length; i++)
+        {
+            int before = 0;
+            past += SwitchedOn(Aircraft[i], MaxPitch[i], prm, true, ref flown);
+            passed += SwitchedOn(Aircraft[i], MaxPitch[i], prm, false, ref before);
+        }
+        expect(past == 0 && passed > 20, "the assist switched on again during a manoeuvre: the angle of attack goes past where it goes with the assist always on in " + past + " of " + flown + " flights (" + passed + " if the change-over is not seen)");
+        TakesOff(expect);
+    }
+
+    /// <summary>A new aircraft starts as if its assist had been off, and changes over only while its fly-by-wire runs: not on the ground.</summary>
+    private static void TakesOff(Action<bool, string> expect)
+    {
+        const float dt = CalibratedModel.Dt;
+        foreach (float wait in new[] { 0f, 60f })
+            foreach (bool replaced in new[] { false, true })    // another mod flies the aircraft instead
+            {
+                bool still = true, ran = false, waiting = true;
+                float limited = 0f, next = 0f, until = 0f;
+                for (float t = -wait; t < 20f; t += dt)
+                {
+                    if (ran && !replaced) limited = next;
+                    float last = next;
+                    next = Mathf.Lerp(limited, 1f, dt);
+                    still = Instructor.StillUnassisted(true, still, next, last, ran);
+                    ran = t >= 0f;
+                    if (t < 0f) waiting &= still;
+                    else if (still) until = t;
+                }
+                expect(waiting && (replaced ? until < 0.05f : until > 4.4f && until < 4.8f), string.Format(CultureInfo.InvariantCulture, "a new aircraft {0}{1}: the mod reckons with the change-over for the first {2:0.0} s in the air",
+                    wait > 0f ? "that waits a minute on the ground" : "in the air", replaced ? ", flown by another mod" : "", until));
+            }
+    }
+
+    /// <summary>In how many flights does the angle of attack get 3 deg above both the limit and the same flight with the assist always on?</summary>
+    private static int SwitchedOn(string line, float maxPitch, InstructorParams basic, bool seen, ref int flown)
+    {
+        float corner = float.Parse(line.Split(';')[2], CultureInfo.InvariantCulture);
+        int past = 0;
+        foreach (float alt in new[] { 1000f, 5000f })
+            foreach (float q in new[] { 0.5f, 0.7f, 0.9f, 1.1f })
+                foreach (int what in new[] { 3, 7, 8, 10 })
+                {
+                    float usual = 0f;
+                    foreach (float at in new[] { -9f, 0.3f, 0.7f, 1.2f })     // -9: the assist is never off
+                    {
+                        AgileModel m = Make(line, corner * Mathf.Sqrt(q * 1.225f / AgileModel.Density(alt)), alt);
+                        m.MaxPitchAngVel = maxPitch;
+                        m.SeesChange = seen;
+                        InstructorParams prm = Copy(basic, basic.PitchBrake, m.AlphaLimiter);
+                        Instructor ins = new Instructor();
+                        float high = 0f;
+                        for (float t = -1f; t < 5f; t += CalibratedModel.Dt)
+                        {
+                            m.Assist = t > at;
+                            InstructorOutput o = ins.Step(LevelHoldTests.State(m, 3000f), Aim(what, t), prm, CalibratedModel.Dt);
+                            m.Step(o.Pitch, o.Roll, o.Yaw);
+                            high = Mathf.Max(high, m.Alpha);
+                        }
+                        if (at < 0f) { usual = Mathf.Max(high, m.AlphaLimiter); continue; }
+                        flown++;
+                        if (high > usual + 3f) past++;
+                    }
+                }
+        return past;
     }
 }

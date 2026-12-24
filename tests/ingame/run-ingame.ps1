@@ -17,7 +17,16 @@
 #   -Swing               hard pull-ups, flicks of the aim, the editor opened in a dive and a long turn, at -Speed and up to
 #                        20 percent more: does the nose swing on afterwards, does the tail flap? With flight records
 #   -Replay <record>     with -Swing: first the aim of that flight record (flight_*.csv), twice; "file|from|to", in seconds
+#   -Scan <from|to|step> at each of these speeds (m/s) a pull-up and the aim thrown to and fro: does the tail go on fluttering
+#                        by itself? Then once more with the game's own controls, for comparison. With flight records
+#   -Rolls               in a hard turn the aim jumps back to the nose, 24 times: does it roll to and fro? And how soon does it
+#                        get to the bank of the turn? With flight records
+#   -OneSided <kg>       with -Rolls: that much more on the right wing, as if only one of a pair of missiles were left
+#   -AssistOff           with -Swing, -Scan or -Rolls: the game's flight assist is switched off; with -Swing at last on again,
+#                        in a turn
 #   -Heavy               full tanks and the heaviest weapons instead of the aircraft's own loadout
+#   -Light               no weapons and little fuel
+#   -Extra <folder>      the mods in this folder (.dll, .nobp) are loaded as well, with an aircraft for -Aircraft
 #   -Rough               straight and level in the roughest air a mission can have, and at 330 m/s low over the sea, where the
 #                        game shakes the air by itself: is the stick quiet? With flight records
 #   -Texts               every text of the mod: the right language, and does it fit into the window of the editor?
@@ -49,7 +58,13 @@ param(
     [switch]$Hills,
     [switch]$Swing,
     [string]$Replay = '',
+    [string]$Scan = '',
+    [switch]$Rolls,
+    [double]$OneSided = 0,
+    [switch]$AssistOff,
     [switch]$Heavy,
+    [switch]$Light,
+    [string]$Extra = '',
     [switch]$Rough,
     [switch]$Texts,
     [ValidateSet('', 'Auto', 'English', 'Chinese')]
@@ -74,6 +89,9 @@ if ($Replay) {
     $parts[0] = (Resolve-Path -LiteralPath $parts[0]).ProviderPath
     $Replay = $parts -join '|'
 }
+if ($Scan -and ($Scan -split '\|').Count -ne 3) { throw '-Scan is "from|to|step", in m/s.' }
+if ($OneSided -and -not $Rolls) { throw '-OneSided needs -Rolls.' }
+if ($AssistOff -and -not ($Swing -or $Scan -or $Rolls)) { throw '-AssistOff needs -Swing, -Scan or -Rolls.' }
 if (Get-Process -Name NuclearOption -ErrorAction SilentlyContinue) { throw 'Nuclear Option is already running - close it first.' }
 if (-not (Get-Process -Name steam -ErrorAction SilentlyContinue)) { throw 'Steam is not running.' }
 
@@ -84,6 +102,10 @@ $plug = Join-Path $bep 'plugins'
 New-Item -ItemType Directory -Force (Join-Path $plug 'MouseAimFlight') | Out-Null
 New-Item -ItemType Directory -Force (Join-Path $plug 'MafProbe') | Out-Null
 Copy-Item (Join-Path $GameDir 'BepInEx\core') $bep -Recurse
+if ($Extra) {
+    New-Item -ItemType Directory -Force (Join-Path $plug 'Extra') | Out-Null
+    Get-ChildItem -LiteralPath $Extra -File | Where-Object { '.dll', '.nobp' -contains $_.Extension } | ForEach-Object { Copy-Item -LiteralPath $_.FullName (Join-Path $plug 'Extra') }
+}
 
 if ($SeedConfig) {
     New-Item -ItemType Directory -Force (Join-Path $bep 'config') | Out-Null
@@ -124,7 +146,7 @@ if (-not $RealMouse) {
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $out = Join-Path $here "results\run_$stamp"
 New-Item -ItemType Directory -Force $out | Out-Null
-[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("keepSpeed=" + [int][bool]$KeepSpeed), ("ground=" + [int][bool]$Ground), ("hud=" + [int][bool]$Hud), ("size=" + [int][bool]$Size), ("layout=" + [int][bool]$Layout), ("hold=" + [int][bool]$Hold), ("hills=" + [int][bool]$Hills), ("swing=" + [int][bool]$Swing), "replay=$Replay", ("heavy=" + [int][bool]$Heavy), ("rough=" + [int][bool]$Rough), ("texts=" + [int][bool]$Texts), "language=$Language", "keep=$Keep", ("realMouse=" + [int][bool]$RealMouse), "front=$front", "screen=$ScreenHeight"))
+[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("keepSpeed=" + [int][bool]$KeepSpeed), ("ground=" + [int][bool]$Ground), ("hud=" + [int][bool]$Hud), ("size=" + [int][bool]$Size), ("layout=" + [int][bool]$Layout), ("hold=" + [int][bool]$Hold), ("hills=" + [int][bool]$Hills), ("swing=" + [int][bool]$Swing), ("rolls=" + [int][bool]$Rolls), "replay=$Replay", "scan=$Scan", ("assistOff=" + [int][bool]$AssistOff), ("heavy=" + [int][bool]$Heavy), ("light=" + [int][bool]$Light), ("oneSided=" + $OneSided.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("extra=" + [int][bool]$Extra), ("rough=" + [int][bool]$Rough), ("texts=" + [int][bool]$Texts), "language=$Language", "keep=$Keep", ("realMouse=" + [int][bool]$RealMouse), "front=$front", "screen=$ScreenHeight"))
 
 # what the run would otherwise change: Unity's own window settings and the recent-missions list
 $regKey = 'Software\Shockfront\NuclearOption'

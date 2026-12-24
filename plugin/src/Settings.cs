@@ -295,8 +295,8 @@ namespace MouseAimFlight
                 "从压杆到滚转加速度出现的延迟（秒）。",
                 "Delay in seconds between a stick movement and the roll acceleration it causes."));
             RollRateTau = F(c, I, "RollRateTau", 0.5f, 0.05f, 1.5f, Lang.T(
-                "高速时（电传的滚转角速度回路随动压减弱、几乎变成直接副翼）按学到的滚转响应计算压杆量，在这么多秒内达到要求的滚转角速度。越大越柔和；太小时高速下滚转、方向舵与偏航互相耦合，机头会左右来回摆。",
-                "At high speed (where the fly-by-wire's roll-rate loop gets weaker with the dynamic pressure, until it is almost direct aileron) the stick is worked out from the learned roll response, so that the wanted roll rate is reached within this many seconds. Larger = softer. If it is too small, roll, rudder and yaw work on each other at high speed and the nose swings from side to side."));
+                "高速时（电传的滚转角速度回路随动压减弱、几乎变成直接副翼），以及副翼跟不上的时候（多数飞机除低速外都是这样），按学到的滚转响应计算压杆量，这一项决定大约多少秒达到要求的滚转角速度。越小越快，越大越柔和；太小时高速下滚转、方向舵与偏航互相耦合，机头会左右来回摆；明显大于默认值时，低空改出也会变慢。",
+                "At high speed (where the fly-by-wire's roll-rate loop gets weaker with the dynamic pressure, until it is almost direct aileron), and wherever the ailerons cannot keep up (most aircraft at all but low speeds), the stick is worked out from the learned roll response; this is roughly how many seconds it takes to reach the wanted roll rate. Smaller = quicker, larger = softer. If it is too small, roll, rudder and yaw work on each other at high speed and the nose swings from side to side. Far above the default, recoveries near the ground take longer too."));
             PitchLeadFbw = F(c, I, "PitchLeadFbw", 0.1f, 0f, 0.5f, Lang.T(
                 "有电传的飞机高速时（从角速度最佳速度起逐渐生效，1.4 倍时完全生效）俯仰只往前预判这么多秒：电传本身就在稳定俯仰角速度，预判过长会叠加过多的俯仰角速度反馈，尾翼会以电传自己的频率来回抖。0 = 旧行为（与 LeadTime 相同）。",
                 "Aircraft with fly-by-wire at high speed (fades in from corner speed, full at 1.4 times that): pitch is predicted only this many seconds ahead. The fly-by-wire steadies the pitch rate by itself; a longer prediction adds too much pitch-rate feedback, and the tail flutters at the fly-by-wire's own frequency. 0 = old behaviour (same as LeadTime)."));

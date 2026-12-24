@@ -71,7 +71,7 @@ namespace MouseAimFlight
         public float RollAuthority = 5f;        // rad/s^2 of roll acceleration at full aileron, at corner-speed dynamic pressure
         public float RollStopMargin = 0.7f;     // share of RollAuthority assumed available to stop a roll
         public float RollLagTime = 0.12f;       // s between a stick change and the roll acceleration it causes
-        public float RollRateTau = 0.5f;        // s: how fast the asked roll rate is reached where the fly-by-wire no longer holds rates (high speed)
+        public float RollRateTau = 0.5f;        // s: how fast the asked roll rate is reached where the fly-by-wire no longer holds rates (high speed), or the ailerons are late (LateAilerons: 0.6 times this, at least 0.2 s)
         public float PitchLeadFbw = 0.1f;       // s: with a fly-by-wire, pitch is judged this far ahead (it damps pitch itself); 0 = LeadTime
         public float PitchSmoothing = 0.05f;    // s: low-pass on the pitch stick (keeps the tail from flapping at the fly-by-wire's own frequency)
         public float WingtipClearance = 1.5f;   // m kept under the lower wing tip near the ground (0 = no bank limit)
@@ -102,6 +102,8 @@ namespace MouseAimFlight
         internal bool Legacy132 = false;
         internal bool Legacy133 = false;
         internal bool Legacy134 = false;
+        internal bool Legacy152 = false;
+        internal bool Before153 { get { return Legacy152 || Legacy134 || Legacy133 || Legacy132 || Legacy131 || Legacy110; } }
         // Fixed parts of the 1.4.0 law, here so the offline experiments can vary them (not in the config):
         internal bool SliceTurns = true;        // finish a turn onto an aim below by rolling past the horizontal (latched)
         internal float LoadedPush = 0.4f;       // share of MaxPush left while the aircraft still carries a high angle of attack
@@ -139,12 +141,18 @@ namespace MouseAimFlight
         public float RollAuthority;     // learned RollAuthority for this aircraft (0 = use the parameter)
         public float RollRateEff;       // rad/s this aircraft actually settles at per unit stick, learned (0 = unknown)
         public float RollDamping;       // 1/s, learned aerodynamic roll damping at the current speed (0 = unknown / none)
+        public float AileronPower;      // both again, learned with the time the ailerons take to turn (AileronLearner): rad/s^2 (0 = unknown)
+        public float AileronDamping;    // ... and 1/s
+        public float AileronSpeed;      // 1/s: how often the ailerons could turn from neutral to a stop in a second (0 = unknown)
+        public float RollPush;          // rad/s^2, + = right: what rolls it besides the ailerons, learned with them (AileronLearner)
+        public float RollTrim;          // what the fly-by-wire adds to the aileron command of its own accord: its roll trim x remap
         public float FbwRemap;          // the fly-by-wire's remap factor now (1 = it holds roll rates, toward 0 = direct aileron)
         public float FbwRollTightness;  // the fly-by-wire's roll rate-loop gain
         public float HalfSpan;          // m, half the wing span (0 = unknown: no wing-tip bank limit)
         public float GForce;            // g the pilot feels now
         public float GLimit;            // g the pilot may pull now (0 = no limit), from the game's blackout model
         public float PitchRatePerStick; // rad/s of pitch rate the fly-by-wire asks per unit stick now (0 = unknown)
+        public float PitchRateAssist;   // with the game's flight assist off, or on again for only a moment: what it asks with the assist on (0 = that is what it asks now)
         public float ManualPitch;       // the player's own pitch input this step (game convention: > 0 nose down), 0 = none
         public float ManualPitchWeight; // 0..1: how much of the pitch axis the player has taken over
     }
@@ -206,6 +214,8 @@ namespace MouseAimFlight
         private const float PitchAccelTime = 0.08f; // s: low-pass on the measured pitch acceleration (shorter, a firing gun shows in the stick)
         private const float PitchBrakeMax = 0.25f; // s
         private const float PitchBrakeFade = 1.35f; // dynamic pressure / the one at corner speed from which the brake gets weaker
+        private const float LateRollTau = 0.3f; // s: time constant LateAilerons asks for with RollRateTau at 0.5; with the low-passed roll rate it comes out at 0.35 to 0.7 s
+        private const float GentlePitchRate = 0.3f; // rad/s: full stick may ask for this much in any case with the flight assist off
         private float prevAoA, aoaRate;         // deg, deg/s (low-passed)
         private float pathRate;                 // deg/s the flight path turns nose-up in the pitch plane (averaged)
         private const float PathRateTime = 0.3f; // s
@@ -369,6 +379,17 @@ namespace MouseAimFlight
                     pitchScale = 1f / Mathf.Sqrt(Mathf.Max(qr, 1f));
             }
             o.PitchGainScale = pitchScale;
+            // With the game's flight assist off, the fly-by-wire asks for up to three (FS-20) to five times (VT-7, A-19) the
+            // pitch rate per unit stick below about corner speed. The same error then asked for that much more pitch rate, more
+            // than the elevator can follow: the nose went on swinging (FS-12, FS-20), and in a hard turn it went far past the
+            // angle-of-attack limit. So the instructor flies as with the assist on: below, a full pitch stick stands for the
+            // pitch rate it gives with the assist, and only what goes out is converted to the stick that asks for the same rate
+            // without it. The player's own stick still gets all there is. Aircraft that fly without the assist by default have
+            // no more than GentlePitchRate at full stick, and nothing changes for them.
+            float gentle = 1f;
+            if (s.PitchRateAssist > 0f && s.FbwActive && !s.OnGround && s.PitchRatePerStick > 0.02f)
+                gentle = Mathf.Clamp01(Mathf.Max(s.PitchRateAssist, GentlePitchRate) / s.PitchRatePerStick);
+            float stickRate = s.PitchRatePerStick * gentle;
 
             // The lift the error asks for, seen around the nose with world up as "up" (level frame).
             float phiLevel = Mathf.Atan2(levelN.x, levelN.y);  // roll that levels the wings (rad, + = right)
@@ -490,7 +511,7 @@ namespace MouseAimFlight
                 float cap, floor;
                 if (s.FlyByWire && s.FbwActive && s.PitchRatePerStick > 0.02f)
                 {
-                    float perStick = s.PitchRatePerStick * Mathf.Rad2Deg;   // deg/s of pitch rate per unit stick
+                    float perStick = stickRate * Mathf.Rad2Deg;   // deg/s of pitch rate per unit stick
                     cap = (pathRate + p.AoAHoldGain * (hi - aoa)) / perStick;
                     floor = (pathRate + p.AoAHoldGain * (lo - aoa)) / perStick;
                 }
@@ -567,7 +588,7 @@ namespace MouseAimFlight
             // PitchRateSlew, which the loop can follow.
             if (law140 && p.PitchRateSlew > 0f && !s.OnGround)
             {
-                float perStick = s.PitchRatePerStick > 0.02f ? s.PitchRatePerStick : 0.35f;
+                float perStick = s.PitchRatePerStick > 0.02f ? stickRate : 0.35f;
                 float step = Mathf.Clamp(p.PitchRateSlew / perStick, 3f, 12f) * dt;
                 if (hasPitchSlew) pitchCmd = Mathf.Clamp(pitchCmd, pitchSlew - step, pitchSlew + step);
                 pitchSlew = pitchCmd;
@@ -576,11 +597,11 @@ namespace MouseAimFlight
             else hasPitchSlew = false;
             if (law140 && p.PitchBrake > 0f && !s.OnGround && s.FlyByWire && s.FbwActive && s.PitchRatePerStick > 0.02f)
             {
-                pitchCmd = Mathf.Clamp(pitchCmd + PitchBrakeRate(s, p, dt) / s.PitchRatePerStick, -1f, 1f);
+                pitchCmd = Mathf.Clamp(pitchCmd + PitchBrakeRate(s, p, dt) / stickRate, -1f, 1f);
                 if (s.GLimit > 0f && -pitchCmd > pullCap) pitchCmd = -pullCap;
             }
             else hasPrevPitchRate = false;
-            o.Pitch = pitchCmd;
+            o.Pitch = pitchCmd * gentle;
             o.Roll = Mathf.Clamp(roll, -1f, 1f);
             o.Yaw = Mathf.Clamp(yaw, -1f, 1f);
             return o;
@@ -677,10 +698,16 @@ namespace MouseAimFlight
                 // the bank is off, or the aim has crossed to the other side.
                 if (law140 && p.SliceTurns)
                 {
-                    float lat = aEl.x + aF.x, toward = -phiLevel * Mathf.Sign(lat), gl0 = 9.81f * levelMag;
+                    float lat = aEl.x + aF.x, gl0 = 9.81f * levelMag;
+                    // Under way, only the side the aim is on counts. Flicked back toward the nose out of a hard turn, the
+                    // aim still counts as moving the other way for more than a second: that ended the slice half-way, the
+                    // wings went for level, and it began again (FS-12, FS-20: over and back for 2-4 s).
+                    bool latched = sliceMode && !p.Before153;
+                    float toward = -phiLevel * Mathf.Sign(latched ? aEl.x : lat);
                     if (sliceMode) sliceMode = gl0 + aEl.y < 0.2f * gl0 && toward > 15f * Mathf.Deg2Rad;
                     else sliceMode = near > 0f && gl0 + aEl.y < 0f && toward > 45f * Mathf.Deg2Rad && Mathf.Abs(lat) > 0.6f * 9.81f;
                     if (sliceMode) upright = 0f;
+                    if (sliceMode && !p.Before153 && aF.x * aEl.x < 0f) aF.x = 0f;
                 }
                 else sliceMode = false;
                 if (upright > 0f && aEl.y < 0f)
@@ -856,21 +883,72 @@ namespace MouseAimFlight
                 // gain - an F-16 at 384 m/s rolled +-150 deg/s back and forth twice a second. With the learned roll
                 // response the stick is worked out to reach the asked rate in RollRateTau instead:
                 //   d(p)/dt = Aq (c1 stick - c2 p) - Bq p,  c1 = (1 - remap) + remap tight R,  c2 = remap tight
-                float nominal = rateCmd / perStick;          // what the aircraft settles at per unit stick
-                if (fix132 && s.RollAuthority > 0f && s.RollRateEff > 0f && s.FbwRemap > 0f && p.RollRateTau > 0f)
+                float stick = rateCmd / perStick;            // what the aircraft settles at per unit stick
+                if (fix132 && s.FbwRemap > 0f)
                 {
-                    // blended in as the fly-by-wire lets the rate run away: settled rate 1.5 -> 3 x the nominal
-                    float w = SmoothStep(1.5f, 3f, s.RollRateEff / s.RollRatePerStick);
-                    float aq = s.RollAuthority * Mathf.Max(qr, 0.05f);
                     float c1 = (1f - s.FbwRemap) + s.FbwRemap * s.FbwRollTightness * s.RollRatePerStick;
                     float c2 = s.FbwRemap * s.FbwRollTightness;
-                    if (w > 0f && aq * c1 > 1e-3f)
-                        return Mathf.Lerp(nominal, ((rateCmd - rollRate) / p.RollRateTau + (aq * c2 + s.RollDamping) * rollRate) / (aq * c1), w);
+                    if (s.RollAuthority > 0f && s.RollRateEff > 0f && p.RollRateTau > 0f)
+                    {
+                        // blended in as the fly-by-wire lets the rate run away: settled rate 1.5 -> 3 x the nominal
+                        float w = SmoothStep(1.5f, 3f, s.RollRateEff / s.RollRatePerStick);
+                        float aq = s.RollAuthority * Mathf.Max(qr, 0.05f);
+                        if (w > 0f && aq * c1 > 1e-3f)
+                            stick = Mathf.Lerp(stick, ((rateCmd - rollRate) / p.RollRateTau + (aq * c2 + s.RollDamping) * rollRate) / (aq * c1), w);
+                    }
+                    if (!p.Before153 && s.AileronPower > 0f && s.AileronSpeed > 0f)
+                        stick = LateAilerons(s, p, e, k, rollRate, qr, c1, c2, stick, ref o);
                 }
-                return nominal;
+                return stick;
             }
             // direct aileron: hold the asked rate against the aircraft's own roll damping, close the rate loop here
             return (s.RollDamping * rateCmd + (rateCmd - rollRate) / 0.3f) / authority;
+        }
+
+        /// <summary>
+        /// The stick for a roll where the ailerons are late: they take 0.7 s from stop to stop on an FS-20 or an F-16M, 1.3 s on a
+        /// KR-67. Against their commands alone (RollLearner) an aircraft that uses them hard seems to have a third to a fifth of its
+        /// roll power and at most a quarter of its damping, so the stick came out far too large, and the ailerons ran after it: beyond
+        /// about 270 m/s an F-16M, but also an FS-12, FS-20 or KR-67 with little on board, rolled 100 to 200 deg/s to and fro for
+        /// seconds after a hard turn. With what AileronLearner finds the same equation gives a stick that the ailerons can follow.
+        /// It is a gentle one, so what else rolls the aircraft has to be in it: the trim the fly-by-wire has built up on the straight
+        /// and holds in the turn (0.15 on an F-16M: its bank stayed 30 deg short, and the nose climbed), or a load on one side.
+        /// </summary>
+        /// <param name="error">rad, of the bank</param>
+        /// <param name="gain">1/s</param>
+        /// <param name="stick">what it would be otherwise</param>
+        private static float LateAilerons(AircraftState s, InstructorParams p, float error, float gain, float rollRate, float qr, float c1, float c2, float stick, ref InstructorOutput o)
+        {
+            float aq = s.AileronPower * Mathf.Max(qr, 0.05f), settle = aq * c2 + s.AileronDamping;      // rad/s^2, 1/s
+            if (aq * c1 < 1e-3f) return stick;
+            float full = Mathf.Min(s.RollRatePerStick, aq * c1 / Mathf.Max(settle, 1e-3f));             // rad/s at full stick
+            // On the way to a stop they are late by half of the time that takes, on average. Is the aircraft slower than that, nothing changes.
+            float late = SmoothStep(0.5f, 1f, 0.5f / s.AileronSpeed * aq * c1 / full);
+            if (late <= 0f) return stick;
+            // What is left of the error once the roll has been stopped, with the power it really has.
+            error -= rollRate * p.RollLagTime + rollRate * Mathf.Abs(rollRate) / (2f * aq * Mathf.Clamp(p.RollStopMargin, 0.2f, 1f));
+            float rate = Mathf.Clamp(gain * error, -3f * full, 3f * full);
+            // The damping has to be made up for, or the rate stays behind. Beyond the asked rate only as much of it as cannot
+            // keep the roll going: with too much damping learned the aircraft would roll on and on.
+            float tau = Mathf.Max(0.2f, LateRollTau * p.RollRateTau / 0.5f);      // the player's choice, but the ailerons have to keep up
+            float sure = Mathf.Min(settle, 1f / tau), within = Mathf.Clamp(rollRate, Mathf.Min(0f, rate), Mathf.Max(0f, rate));
+            float better = ((rate - rollRate) / tau + sure * rollRate + (settle - sure) * within - s.RollPush) / (aq * c1) - s.RollTrim / c1;
+            o.RollRateCmd = Mathf.Lerp(o.RollRateCmd, rate * Mathf.Rad2Deg, late);
+            return Mathf.Lerp(stick, better, late);
+        }
+
+        /// <summary>
+        /// Whether the fly-by-wire still asks for the pitch rates it has without the flight assist. It changes over within seconds,
+        /// both ways, and only while it runs: not on the ground. In a new aircraft it starts as if the assist had been off.
+        /// </summary>
+        /// <param name="was">what this returned a step ago; true in a new aircraft</param>
+        /// <param name="limited">how much of the change to the rates with the assist will be done after this step, 0..1</param>
+        /// <param name="lastLimited">... and a step ago</param>
+        /// <param name="ran">the filter ran in the last step</param>
+        public static bool StillUnassisted(bool assist, bool was, float limited, float lastLimited, bool ran)
+        {
+            // (where another mod flies the aircraft, that filter never runs and nothing changes over)
+            return !assist || was && limited < 0.99f && (limited > lastLimited || !ran);
         }
 
         /// <summary>
@@ -1017,6 +1095,8 @@ namespace MouseAimFlight
     public sealed class RollLearner
     {
         public float Memory = 8f;
+        public float Most = 60f;     // the largest A that is believed
+        public float Follow = 0.02f; // share of a new result taken over in each step
         // weighted sums for the regressors x1 = q * aileron, x2 = -sqrt(q) * p, x3 = 1 (a small constant roll
         // moment - trim, asymmetric stores - that would otherwise leak into the other two)
         private float s11, s12, s13, s22, s23, s33, s1y, s2y, s3y;
@@ -1049,7 +1129,7 @@ namespace MouseAimFlight
             if (det < 0.02f * s11 * s22 * s33) return;     // aileron and roll rate too alike to tell authority from damping
             float a = (s1y * c11 - s12 * (s2y * s33 - s23 * s3y) + s13 * (s2y * s23 - s22 * s3y)) / det;
             float b = (s11 * (s2y * s33 - s23 * s3y) - s1y * c12 + s13 * (s12 * s3y - s2y * s13)) / det;
-            if (a < 0.2f || a > 60f) return;
+            if (a < 0.2f || a > Most) return;
             b = Mathf.Clamp(b, 0f, 20f);
             if (!Valid)
             {
@@ -1059,8 +1139,8 @@ namespace MouseAimFlight
             }
             else
             {
-                A = Mathf.Lerp(A, a, 0.02f);
-                B = Mathf.Lerp(B, b, 0.02f);
+                A = Mathf.Lerp(A, a, Follow);
+                B = Mathf.Lerp(B, b, Follow);
             }
         }
 
@@ -1082,6 +1162,53 @@ namespace MouseAimFlight
             float den = aq * c2 + bq;
             if (den < 1e-3f) return 0f;
             return aq * c1 / den;
+        }
+    }
+
+    /// <summary>
+    /// The same against where the ailerons are, instead of what they were told a few steps ago: the game turns them toward their
+    /// command at a fixed speed (ControlSurface.servoSpeed). In the records of the F-16M, FS-12, FS-20 and KR-67 this accounts for 75
+    /// to 98 % of the roll acceleration (SFB-81 two thirds, C-75 half), the commands alone for 50 to 90 %, with a fifth to a third of
+    /// the power and at most a quarter of the damping. What it leaves over, smoothed, is what else rolls the aircraft (Push): a load
+    /// on one side, the more the harder it pulls; sideslip; damage.
+    /// </summary>
+    public sealed class AileronLearner
+    {
+        private const float PushTime = 0.25f;   // s
+        public float Speed;                 // 1/s: how often they could turn from neutral to a stop in a second (0 = unknown, nothing is learned)
+        public float Push;                  // rad/s^2, + = right
+        internal float WrongA = 1f, WrongB = 1f;    // test hook: what it learns is wrong by these factors
+        private float at, before;           // where they are, and were a step ago: -1..1
+        private readonly RollLearner fit = new RollLearner { Most = 200f, Follow = 0.1f };
+
+        public bool Valid { get { return Speed > 0f && fit.Valid; } }
+        public float A { get { return fit.A * WrongA; } }
+        public float B { get { return fit.B * WrongB; } }
+
+        public void Reset()
+        {
+            fit.Reset();
+            Speed = Push = at = before = 0f;
+        }
+
+        /// <summary>For every physics step, with the command of the last one.</summary>
+        public void Turn(float command, float dt)
+        {
+            before = at;
+            at += Mathf.Clamp(command - at, -Speed * dt, Speed * dt);
+        }
+
+        /// <summary>After Turn, in flight: roll rate a step ago, the acceleration around it, and the rest as for RollLearner.Add.</summary>
+        /// <param name="learn">false: nothing to learn power and damping from (a hard pull, rough air)</param>
+        public void Add(float rollRate, float rollAccel, float qr, float dt, bool learn)
+        {
+            if (learn && Speed > 0f) fit.Add(before, rollRate, rollAccel, qr, dt);
+            if (!Valid) return;
+            float power = A * qr;
+            Push += (rollAccel - (power * before - B * Mathf.Sqrt(qr) * rollRate) - Push) * Mathf.Min(1f, dt / PushTime);
+            // A limit in case power or damping were learned wrongly. With a wing tip shot off or a heavy load on one side a hard
+            // pull needs more than that; the bank then stays short, though less so than without Push.
+            Push = Mathf.Clamp(Push, -0.5f * power, 0.5f * power);
         }
     }
 

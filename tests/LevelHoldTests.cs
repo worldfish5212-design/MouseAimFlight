@@ -9,13 +9,14 @@ internal static class LevelHoldTests
 {
     /// <summary>
     /// The C-75 as recorded in the game (0.35, 2500 m, 160-210 m/s): lift 1 g per degree at 200 m/s, 7 deg/s of pitch rate
-    /// at full stick, and that a second late.
+    /// at full stick, and that a second late; its ailerons take 2.5 s from stop to stop.
     /// </summary>
     public static AgileModel Transport(float speed, float alt)
     {
         AgileModel m = new AgileModel(speed, false);
         m.FbwCorner = 100f; m.GLimit = 2.5f; m.PFactor = 10f; m.DFactor = 4f; m.IFactor = 0.001f; m.MaxRollAngVel = 10f; m.RollTightness = 0.4f;
-        m.AlphaLimiter = 10f; m.AlphaStrength = 0.05f; m.YawTightness = 3f; m.RollA = 0.66f; m.RollB = 1f; m.Span = 22.5f;
+        m.AlphaLimiter = 10f; m.AlphaStrength = 0.05f; m.YawTightness = 3f; m.Span = 22.5f;
+        m.RollA = 2.4f; m.RollB = 3.1f; m.AileronSpeed = 0.8f; m.AileronSteps = 0; m.TrimRate = 0.03f; m.TrimLimit = 0.1f;
         m.LiftSlope = 0.041f; m.LiftZero = -0.25f; m.PitchPower = 2f; m.PitchDamp = 1.6f; m.PitchStiffness = 2.9f;
         m.Rho = AgileModel.Density(alt);
         return m;
@@ -44,6 +45,7 @@ internal static class LevelHoldTests
         s.FlyByWire = s.FbwActive = true;
         s.RollRatePerStick = m.RollRatePerStick;
         s.PitchRatePerStick = m.PitchRatePerStick;
+        s.PitchRateAssist = m.PitchRateAssist;
         s.FbwQ = m.FbwQ;
         s.FbwRemap = m.FbwRemap;
         s.FbwRollTightness = m.RollTightnessValue;
@@ -55,6 +57,13 @@ internal static class LevelHoldTests
             s.RollAuthority = agile.RollA;
             s.RollDamping = agile.RollB * Mathf.Sqrt(m.QRatio);
             s.RollRateEff = RollLearner.SteadyRatePerStick(agile.RollA, agile.RollB, m.QRatio, true, m.FbwRemap, m.RollTightnessValue, m.RollRatePerStick);
+            if (agile.AileronSpeed > 0f)    // without ailerons that take time to turn the aircraft rolls by the law of 1.5.2
+            {
+                s.AileronPower = agile.RollA;
+                s.AileronDamping = s.RollDamping;
+                s.AileronSpeed = agile.AileronSpeed;
+                s.RollTrim = agile.RollTrim * m.FbwRemap;
+            }
         }
         return s;
     }
@@ -148,39 +157,25 @@ internal static class LevelHoldTests
         Case(expect, "transport, opened on its side", Transport(190f, 2500f), 88f, 0f, 1f, 0f, 36f, prm, 120f);
         Case(expect, "transport, slow, out of a climb", Transport(120f, 2500f), 0f, 0f, 15f, 4f, 36f, prm, 60f);
         Case(expect, "transport, opened in a 45 deg climb", Transport(190f, 2500f), 0f, 0f, 45f, 0f, 75f, prm, 20f);
-        AgileModel fs20 = new AgileModel(250f, false);
-        fs20.Rho = AgileModel.Density(2500f);
-        Case(expect, "FS-20, out of a 60 deg dive", fs20, 0f, -40f, -60f, 4f, 24f, prm, 1100f);
-        AgileModel slow = new AgileModel(110f, false);
-        slow.Rho = AgileModel.Density(2500f);
-        Case(expect, "FS-20, slow, nose high", slow, 0f, 20f, 5f, 3f, 24f, prm, 60f);
+        Case(expect, "FS-20, out of a 60 deg dive", Fs20(250f), 0f, -40f, -60f, 4f, 24f, prm, 1100f);
+        Case(expect, "FS-20, slow, nose high", Fs20(110f), 0f, 20f, 5f, 3f, 24f, prm, 60f);
         Case(expect, "F-4E, 20 deg dive", new F4EModel(220f, false), 0f, 40f, -20f, 4f, 24f, prm, 450f);
         Case(expect, "PB-22, 20 deg dive", new PB22Model(220f, false), 0f, 40f, -20f, 4f, 24f, prm, 450f);
         Case(expect, "PB-22, opened on its side in a 45 deg climb", new PB22Model(200f, false), 60f, 0f, 45f, 0f, 26f, prm, 20f);
         Pull(expect, "transport", Transport(190f, 2500f), 3f, 50f, prm);     // as long to settle as in the cases above
-        AgileModel over = new AgileModel(200f, false);
-        over.Rho = AgileModel.Density(2500f);
-        Pull(expect, "FS-20", over, 1.5f, 30f, prm);
-        AgileModel low = new AgileModel(200f, false);
-        low.Rho = AgileModel.Density(2500f);
-        Ground(expect, "FS-20, 40 m above flat ground", low, 40f, 60f, x => 0f, prm, 30f, 95f, 110f);
-        low = new AgileModel(200f, false);
-        low.Rho = AgileModel.Density(2500f);
-        Ground(expect, "FS-20, 80 m above ground that rises to 90 m at 1 deg", low, 80f, 60f, x => Mathf.Min(90f, x * 0.0175f), prm, 60f, 180f, 200f);
-        low = new AgileModel(250f, false);
-        low.Rho = AgileModel.Density(2500f);
-        Ground(expect, "FS-20, 80 m above the plain, a 700 m mountain of 30 deg ahead", low, 80f, 50f, x => Hill(x, 4000f, 700f, 30f), prm, 55f, 750f, 850f);
+        Pull(expect, "FS-20", Fs20(200f), 1.5f, 30f, prm);
+        Ground(expect, "FS-20, 40 m above flat ground", Fs20(200f), 40f, 60f, x => 0f, prm, 30f, 95f, 110f);
+        Ground(expect, "FS-20, 80 m above ground that rises to 90 m at 1 deg", Fs20(200f), 80f, 60f, x => Mathf.Min(90f, x * 0.0175f), prm, 60f, 180f, 200f);
+        Ground(expect, "FS-20, 80 m above the plain, a 700 m mountain of 30 deg ahead", Fs20(250f), 80f, 50f, x => Hill(x, 4000f, 700f, 30f), prm, 55f, 750f, 850f);
         Ground(expect, "transport, 150 m above the plain, a 400 m hill of 15 deg ahead", Transport(180f, 2500f), 150f, 60f, x => Hill(x, 3000f, 400f, 15f), prm, 60f, 450f, 550f);
-        Ground(expect, "FS-20, 200 m above a city, a tower of 450 m, 40 m wide", new AgileModel(260f, false), 200f, 40f, x => x > 6010f && x < 6050f ? 450f : x > 3000f ? 40f : 0f, prm, 60f, 500f, 580f);
+        Ground(expect, "FS-20, 200 m above a city, a tower of 450 m, 40 m wide", Fs20(260f, 9300f), 200f, 40f, x => x > 6010f && x < 6050f ? 450f : x > 3000f ? 40f : 0f, prm, 60f, 500f, 580f);
         Ground(expect, "PB-22, 60 m above the plain, a cliff of 300 m ahead", new PB22Model(220f, false), 60f, 40f, x => x > 3000f ? 300f : 0f, prm, 50f, 370f, 450f);
         Turn(expect, "transport", Transport(220f, 2500f), 3f, 200f, prm);
         Turn(expect, "transport", Transport(220f, 2500f), 5f, 200f, prm);
-        AgileModel wide = new AgileModel(240f, false);
-        wide.Rho = AgileModel.Density(2500f);
-        Turn(expect, "FS-20", wide, 3f, 300f, prm);
+        Turn(expect, "FS-20", Fs20(240f), 3f, 300f, prm);
         HandOver(expect);
-        Slow(expect, "FS-20", Fs20(180f), 25f, 0.005f, 0.52f, 0f, true, prm);
-        Slow(expect, "FS-20", Fs20(110f), 25f, 0.005f, 0.52f, 0.12f, false, prm);
+        Slow(expect, "FS-20", Fs20(180f, 1500f), 25f, 0.005f, 0.52f, 0f, true, prm);
+        Slow(expect, "FS-20", Fs20(110f, 1500f), 25f, 0.005f, 0.52f, 0.12f, false, prm);
         Slow(expect, "transport", Transport(180f, 1500f), 10f, 0.008f, 0.12f, 0f, true, prm);
         Slow(expect, "transport", Transport(120f, 1500f), 10f, 0.008f, 0.12f, 0.12f, false, prm);
         // held to less than the fly-by-wire allows (AoAProtection = On)
@@ -188,7 +183,7 @@ internal static class LevelHoldTests
         foreach (float own in new float[] { 8f, 5f })
         {
             prm.AoALimit = own;
-            Slow(expect, "FS-20, AoALimit " + own.ToString("0", CultureInfo.InvariantCulture), Fs20(300f), own, 0.005f, 0.52f, 0f, true, prm);
+            Slow(expect, "FS-20, AoALimit " + own.ToString("0", CultureInfo.InvariantCulture), Fs20(300f, 1500f), own, 0.005f, 0.52f, 0f, true, prm);
             Slow(expect, "transport, AoALimit " + own.ToString("0", CultureInfo.InvariantCulture), Transport(200f, 1500f), own, 0.008f, 0.12f, 0f, true, prm);
         }
         prm.AoALimit = limit;
@@ -207,10 +202,11 @@ internal static class LevelHoldTests
         if (Environment.GetEnvironmentVariable("MAF_COURSE") == "1") Console.WriteLine("      " + f.Course);
     }
 
-    private static AgileModel Fs20(float speed)
+    private static AgileModel Fs20(float speed, float alt = 2500f)
     {
         AgileModel m = new AgileModel(speed, false);
-        m.Rho = AgileModel.Density(1500f);
+        m.RollA = 14f; m.RollB = 2.1f; m.AileronSpeed = 2.8f; m.AileronSteps = 1;
+        m.Rho = AgileModel.Density(alt);
         return m;
     }
 

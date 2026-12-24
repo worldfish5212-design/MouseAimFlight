@@ -30,6 +30,8 @@ internal abstract class CalibratedModel
     public virtual float FbwQ { get { return QRatio; } }
     /// <summary>rad/s of pitch rate the game's fly-by-wire asks per unit stick (what the mod works out from its values).</summary>
     public virtual float PitchRatePerStick { get { return 9f * 9.81f / Mathf.Max(Speed, 0.75f * ApCornerSpeed); } }
+    /// <summary>With the game's flight assist off: what it asks for with the assist on. 0 = the assist is on.</summary>
+    public virtual float PitchRateAssist { get { return 0f; } }
     /// <summary>Models with an atmosphere take the air density from the altitude of the record they fly.</summary>
     public virtual void SetAltitudeForAir(float alt) { }
     /// <summary>s: how fast the flight path follows the nose sideways (the lift's 0.4 s by default).</summary>
