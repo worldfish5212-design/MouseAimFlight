@@ -1,6 +1,7 @@
 // Base of the calibrated aircraft models (F4EModel, PB22Model): body rates, attitude, a flight path that turns
 // toward the nose at the recorded speed, and what the mod reads from the game for the instructor (fly-by-wire roll
 // values, dynamic pressure, wing span). Physics at 60 Hz like the game.
+using MouseAimFlight;
 using UnityEngine;
 
 internal abstract class CalibratedModel
@@ -22,6 +23,7 @@ internal abstract class CalibratedModel
     public abstract float FbwRemap { get; }
     public abstract float RollTightnessValue { get; }
     public abstract float HalfSpan { get; }
+    public float TipUp, TipAhead, OriginHeight;       // where the wing tips are (see AircraftState), for the models that know it
     public abstract float FbwRoll(float stick, float rollRate);
     public abstract void Step(float pitchStick, float rollStick, float yawStick);
 
@@ -36,6 +38,25 @@ internal abstract class CalibratedModel
     public virtual void SetAltitudeForAir(float alt) { }
     /// <summary>s: how fast the flight path follows the nose sideways (the lift's 0.4 s by default).</summary>
     protected virtual float SideForceTime { get { return 0.4f; } }
+    /// <summary>m above the ground: the lower of the two wing tips.</summary>
+    public float TipHeight
+    {
+        get
+        {
+            float right = (Q * new Vector3(HalfSpan, TipUp, TipAhead)).y, left = (Q * new Vector3(-HalfSpan, TipUp, TipAhead)).y;
+            return Alt + OriginHeight + Mathf.Min(left, right);
+        }
+    }
+
+    /// <summary>What the mod knows of them.</summary>
+    public void TipsInto(ref AircraftState s)
+    {
+        s.HalfSpan = HalfSpan;
+        s.TipUp = TipUp;
+        s.TipAhead = TipAhead;
+        s.OriginHeight = OriginHeight;
+    }
+
     public Vector3 AngularVelocityWorld { get { return Q * new Vector3(-Qr, R, -P); } }
 
     /// <summary>Turns the attitude by the body rates and the flight path toward the nose; gravity bends it down.</summary>

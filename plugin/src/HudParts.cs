@@ -123,7 +123,7 @@ namespace MouseAimFlight
             data = new HudUnit[] { speed, altitude, fuel, throttle, heading, ladder, warnings, gear, rotor, icons, nozzle, wing, reverse, time, clock, report };
             panels = new HudUnit[] { weapons, map, damage, threats };
             report.Covers = Rect.MinMaxRect(-165f, -14f, 165f, 14f);
-            rotor.Covers = Rect.MinMaxRect(-40f, -20f, 40f, 24f);       // the texts have no size before they are first shown
+            rotor.Covers = Rect.MinMaxRect(-140f, -20f, 40f, 24f);      // with the vortex ring warning, which is seldom on
             warnings.Covers = Rect.MinMaxRect(-45f, -17f, 45f, 17f);
         }
 

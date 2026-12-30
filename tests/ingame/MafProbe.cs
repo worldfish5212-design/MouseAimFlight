@@ -64,6 +64,10 @@ namespace MafProbe
                 else if (k == "ground") ground = v == "1";
                 else if (k == "hud") hudCheck = v == "1";
                 else if (k == "size") sizeCheck = v == "1";
+                else if (k == "vortex") vortexCheck = v == "1";
+                else if (k == "outline") outlineCheck = v == "1";
+                else if (k == "low") lowCheck = v == "1";
+                else if (k == "runway") runwayCheck = v == "1";
                 else if (k == "layout") layoutCheck = v == "1";
                 else if (k == "hold") holdCheck = v == "1";
                 else if (k == "hills") hillCheck = v == "1";
@@ -143,6 +147,8 @@ namespace MafProbe
                 catch (Exception e) { hitBurst = false; Msg("DisplayHit failed: " + e); }
             }
             if (fireGuns && aircraft != null) aircraft.weaponManager.FireGuns();
+            HoldVortex();
+            NoMissiles();
             if (aircraft == null || !closeThrottle && (!holdThrottle || throttle < 0f && !keepSpeed)) return;
             float set = !closeThrottle ? throttle : PlayerSettings.throttleUseNegative ? -1f : 0f;
             if (keepSpeed && !closeThrottle && aircraft.CockpitRB() != null)
@@ -284,8 +290,22 @@ namespace MafProbe
             string rotors = "";
             foreach (RotorShaft r in aircraft.GetComponentsInChildren<RotorShaft>())
                 rotors += " " + r.name + "=" + Convert.ToSingle(AccessTools.Field(typeof(RotorShaft), "angularSpeedRatio").GetValue(r)).ToString("0.00", CultureInfo.InvariantCulture);
-            return "parts=" + aircraft.partLookup.Count + " detached=" + detached + (detached > 0 ? " (" + names.Trim() + ")" : "") + " damaged=" + hurt +
+            return "parts=" + aircraft.partLookup.Count + " detached=" + detached + (detached > 0 ? " (" + names.Trim() + ")" : "") + " damaged=" + hurt + HitBy() +
                    (rotors.Length > 0 ? " rotorSpeedRatio:" + rotors : "");
+        }
+
+        /// <summary>Who has damaged the aircraft, as the game keeps it: the mission has enemies, and a flight that one of them ends says nothing about the mod.</summary>
+        private string HitBy()
+        {
+            Dictionary<PersistentID, float> credit = AccessTools.Field(typeof(Unit), "damageCredit").GetValue(aircraft) as Dictionary<PersistentID, float>;
+            if (credit == null) return "";
+            string names = "";
+            foreach (KeyValuePair<PersistentID, float> c in credit)
+            {
+                PersistentUnit by;
+                names += (names.Length > 0 ? ", " : "") + (c.Key == aircraft.persistentID ? "itself" : UnitRegistry.TryGetPersistentUnit(c.Key, out by) && by != null && by.definition != null ? by.definition.name : "unit " + c.Key);
+            }
+            return names.Length > 0 ? " HIT BY " + names : "";
         }
 
         private IEnumerator Shot(string name)
@@ -1139,8 +1159,9 @@ namespace MafProbe
             Vector3 basePos = cam != null ? cam.transform.position : Vector3.zero;
             GlobalPosition gp = GlobalPositionExtensions.ToGlobalPosition(basePos);
             gp = new GlobalPosition(gp.x, altitude, gp.z);
-            if (roughCheck) gp = new GlobalPosition(-16400f, altitude, -700f);     // Ignus Archipelago: 40 km of open sea to the north
+            if (roughCheck || lowCheck) gp = new GlobalPosition(-16400f, altitude, -700f);     // Ignus Archipelago: 40 km of open sea to the north
             Quaternion rot = Quaternion.identity;
+            if (runwayCheck && !FinalApproach(ref gp, ref rot)) { Msg("FAIL: no runway"); yield break; }
             Msg("spawning " + def.unitPrefab.name + " at " + gp + ", " + speed + " m/s");
             if (ground)
             {
@@ -1185,15 +1206,27 @@ namespace MafProbe
                 while (h.MoveNext()) yield return h.Current;
                 yield break;
             }
+            if (outlineCheck)
+            {
+                IEnumerator o = OutlineScenario();
+                while (o.MoveNext()) yield return o.Current;
+                yield break;
+            }
+            if (vortexCheck)
+            {
+                IEnumerator v = VortexScenario(cam);
+                while (v.MoveNext()) yield return v.Current;
+                yield break;
+            }
             if (sizeCheck && !ground)
             {
                 IEnumerator z = SizeScenario(cam);
                 while (z.MoveNext()) yield return z.Current;
                 yield break;
             }
-            if ((layoutCheck || holdCheck || hillCheck || swingCheck || rollCheck || scan.Length > 0 || roughCheck || textCheck || keep.Length > 0) && !ground)
+            if ((layoutCheck || holdCheck || hillCheck || swingCheck || rollCheck || scan.Length > 0 || roughCheck || lowCheck || runwayCheck || textCheck || keep.Length > 0) && !ground)
             {
-                IEnumerator l = layoutCheck ? LayoutScenario(cam) : holdCheck ? HoldScenario(cam) : hillCheck ? HillScenario(cam) : swingCheck ? SwingScenario(cam) : rollCheck ? RollScenario(cam) : scan.Length > 0 ? ScanScenario(cam) : roughCheck ? RoughScenario(cam) : textCheck ? TextsScenario(cam) : KeepScenario(cam);
+                IEnumerator l = layoutCheck ? LayoutScenario(cam) : holdCheck ? HoldScenario(cam) : hillCheck ? HillScenario(cam) : swingCheck ? SwingScenario(cam) : rollCheck ? RollScenario(cam) : scan.Length > 0 ? ScanScenario(cam) : roughCheck ? RoughScenario(cam) : lowCheck ? LowScenario(cam) : runwayCheck ? RunwayScenario(cam) : textCheck ? TextsScenario(cam) : KeepScenario(cam);
                 while (l.MoveNext()) yield return l.Current;
                 yield break;
             }

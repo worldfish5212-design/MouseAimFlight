@@ -15,7 +15,7 @@ internal static class LevelHoldTests
     {
         AgileModel m = new AgileModel(speed, false);
         m.FbwCorner = 100f; m.GLimit = 2.5f; m.PFactor = 10f; m.DFactor = 4f; m.IFactor = 0.001f; m.MaxRollAngVel = 10f; m.RollTightness = 0.4f;
-        m.AlphaLimiter = 10f; m.AlphaStrength = 0.05f; m.YawTightness = 3f; m.Span = 22.5f;
+        m.AlphaLimiter = 10f; m.AlphaStrength = 0.05f; m.YawTightness = 3f; m.SetTips(37.49f, 2.69f, -18.47f, 4.62f);
         m.RollA = 2.4f; m.RollB = 3.1f; m.AileronSpeed = 0.8f; m.AileronSteps = 0; m.TrimRate = 0.03f; m.TrimLimit = 0.1f;
         m.LiftSlope = 0.041f; m.LiftZero = -0.25f; m.PitchPower = 2f; m.PitchDamp = 1.6f; m.PitchStiffness = 2.9f;
         m.Rho = AgileModel.Density(alt);
@@ -49,7 +49,7 @@ internal static class LevelHoldTests
         s.FbwQ = m.FbwQ;
         s.FbwRemap = m.FbwRemap;
         s.FbwRollTightness = m.RollTightnessValue;
-        s.HalfSpan = m.HalfSpan;
+        m.TipsInto(ref s);
         s.GForce = m.G;
         AgileModel agile = m as AgileModel;
         if (agile != null)

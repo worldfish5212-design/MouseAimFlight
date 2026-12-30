@@ -23,7 +23,7 @@ namespace MouseAimFlight
             "rollRateCmd", "rollAuthLearned", "rollRatePerStick", "fbwActive",
             "rollDampLearned", "rollRateEff", "pilotG", "bloodPressure", "gLimit", "pullLimit", "groundYield", "helo",
             "slip", "track", "pitchCap", "rollHold", "pitchRatePerStick",
-            "aileronPower", "aileronDamping", "rollTrim", "rollPush"
+            "aileronPower", "aileronDamping", "rollTrim", "rollPush", "bankLimit"
         };
 
         public static readonly int ColFbwPitch = Array.IndexOf(Columns, "fbwPitch");

@@ -56,6 +56,11 @@ namespace MouseAimFlight
 
         // Game 0.35+: the HUD mode manager the mod switched to the classic HUD for the third-person view.
         private HUDModeManager forcedHudManager;
+        private HUDAppManager vortexBlocks;     // the aircraft's blocks on the classic HUD, and the vortex ring warning among them
+        private VRSWarning vortexWarning;
+        private PhysicalHUDAppManager cockpitGauges;    // the aircraft's gauges on the cockpit HUD, and the rotor speed gauge among them
+        private PhysicalRPMGauge cockpitRotorGauge;
+        private static FieldInfo vortexOnField, vortexRotorsField, rotorAlarmField;
         /// <summary>True only inside the mod's own HUDModeManager.SetMode call (mutes the game's side effects).</summary>
         public static bool SwitchingHudMode;
         // The classic HUD's aircraft blocks, while the mod holds them on the HUD centre (see CentreHudBlocks).
@@ -107,9 +112,7 @@ namespace MouseAimFlight
         private bool unassisted;               // the flight assist is off, or has been and the fly-by-wire is still changing over
         private bool filterRan;                 // ... which it does only while the game runs its filter
         private float lastLimited;
-        private float halfSpan;                 // m, measured from the aircraft's meshes and colliders
-        private int spanTries;
-        private float spanNextTime;
+        private readonly WingTips wingTips = new WingTips();
         private float lastBloodPressure = 1f, lastGLimit, lastPilotG;
         private bool lastWasHelo;
         // Third-person camera pose of this frame (placed once, as early as possible in the frame).
@@ -202,11 +205,9 @@ namespace MouseAimFlight
                 lastFbwRoll = float.NaN;
                 unassisted = true;
                 filterRan = false;
-                halfSpan = 0f;
-                spanTries = 0;
-                spanNextTime = 0f;
+                wingTips.Reset();
             }
-            UpdateHalfSpan(ac);
+            wingTips.Update(ac, Log);
             UpdateAileronSpeed(ac);
             if (!aimInit) InitAim(ac);
 
@@ -574,7 +575,7 @@ namespace MouseAimFlight
             Vector3 p = at + way * ((from + to) * 0.5f);
             p.y = Datum.LocalSeaY + 5000f;
             floor = Mathf.Max(floor, Datum.LocalSeaY);
-            if (floor >= p.y || !Physics.BoxCast(p, new Vector3(halfSpan + 5f + Mathf.Min(10f, to * 0.05f), 0.5f, (to - from) * 0.5f), Vector3.down, out hit, Quaternion.LookRotation(way), p.y - floor,
+            if (floor >= p.y || !Physics.BoxCast(p, new Vector3(wingTips.HalfSpan + 5f + Mathf.Min(10f, to * 0.05f), 0.5f, (to - from) * 0.5f), Vector3.down, out hit, Quaternion.LookRotation(way), p.y - floor,
                                  what, QueryTriggerInteraction.Ignore)) return new Vector2(to, floor);
             return new Vector2(Mathf.Clamp(Vector3.Dot(hit.point - at, way), from, to), hit.point.y);
         }
@@ -693,11 +694,63 @@ namespace MouseAimFlight
                 RestoreHudMode();
                 return;
             }
-            if (m == null || !m.IsPhysical3D || BootHandler.IsBooting) return;
-            // Noted before the call: SetMode changes the mode first and then runs the HUD's handlers, so if one of
-            // those throws the mode is already changed and still has to be put back when the view ends.
-            forcedHudManager = m;
-            SetHudMode(m, HUDMode.LegacyCanvas);
+            if (m == null || BootHandler.IsBooting) return;
+            if (m.IsPhysical3D)
+            {
+                // Noted before the call: SetMode changes the mode first and then runs the HUD's handlers, so if one of
+                // those throws the mode is already changed and still has to be put back when the view ends.
+                forcedHudManager = m;
+                SetHudMode(m, HUDMode.LegacyCanvas);
+            }
+            // (another mod may have the classic HUD on in the cockpit too: then its blocks stay as they are)
+            if ((object)forcedHudManager == null) return;
+            SilenceCockpitRotorAlarm();
+            KeepVortexWarning();
+        }
+
+        /// <summary>
+        /// The low rotor speed alarm of the cockpit HUD sounds until the gauge itself stops it, and the game does not update
+        /// that gauge while the classic HUD is on: an alarm from the cockpit went on for the rest of the view. (Closing the
+        /// game's settings updates it once, and can set the alarm off there.) The classic HUD's own gauge has one of its own.
+        /// </summary>
+        private void SilenceCockpitRotorAlarm()
+        {
+            PhysicalHUDAppManager gauges = SceneSingleton<PhysicalHUDAppManager>.i;
+            if (cockpitGauges != gauges || (object)cockpitGauges == null)
+            {
+                cockpitGauges = gauges;
+                cockpitRotorGauge = gauges != null ? gauges.GetComponentInChildren<PhysicalRPMGauge>(true) : null;
+                if (rotorAlarmField == null) rotorAlarmField = AccessTools.Field(typeof(PhysicalRPMGauge), "rpmWarningSource");
+            }
+            if (cockpitRotorGauge == null || rotorAlarmField == null) return;
+            AudioSource alarm = rotorAlarmField.GetValue(cockpitRotorGauge) as AudioSource;    // it has none before it is set up
+            if (alarm != null && alarm.isPlaying) alarm.Stop();
+        }
+
+        /// <summary>
+        /// "VORTEX RING STATE", the helicopters' warning on the classic HUD. Its block switches its own object on and off,
+        /// and the game updates only the blocks that are on. Changing over to the classic HUD turns every block on: the
+        /// warning stood there from the start without a vortex ring, and after the first real one it went out for good.
+        /// So while the third-person view shows the classic HUD the block is put out when it is on without a reason, and
+        /// updated while it is off - it then comes on by itself, with its sound, when there is a vortex ring.
+        /// </summary>
+        private void KeepVortexWarning()
+        {
+            HUDAppManager blocks = SceneSingleton<HUDAppManager>.i;
+            if (vortexBlocks != blocks || (object)vortexBlocks == null)
+            {
+                vortexBlocks = blocks;
+                vortexWarning = blocks != null ? blocks.GetComponentInChildren<VRSWarning>(true) : null;
+                if (vortexOnField == null) vortexOnField = AccessTools.Field(typeof(VRSWarning), "inVRS");
+                if (vortexRotorsField == null) vortexRotorsField = AccessTools.Field(typeof(VRSWarning), "sources");
+            }
+            VRSWarning w = vortexWarning;
+            // no helicopter, or not set up yet (HUDAppManager.Start)
+            if (w == null || vortexOnField == null || vortexRotorsField == null || vortexRotorsField.GetValue(w) == null) return;
+            Transform around = w.transform.parent;
+            if (around != null && !around.gameObject.activeInHierarchy) return;     // the HUD is off altogether
+            if (!w.gameObject.activeSelf) w.Refresh();
+            else if (!(bool)vortexOnField.GetValue(w)) w.gameObject.SetActive(false);
         }
 
         /// <summary>Back to the game's own HUD mode, if (and only if) the mod changed it.</summary>
@@ -1173,25 +1226,6 @@ namespace MouseAimFlight
         }
 
         /// <summary>
-        /// Half the wing span: the widest point of the aircraft's meshes (plain and skinned) and colliders, sideways
-        /// from the cockpit's axis. Flight records showed 1.2 m for an F-16 and the SAH-46 from plain meshes alone
-        /// (measured right at spawn, or the airframe is skinned), so colliders count too, the measurement is repeated
-        /// while it looks implausibly small next to the aircraft's size, and 0.6 x its radius is the fallback.
-        /// </summary>
-        private void UpdateHalfSpan(Aircraft ac)
-        {
-            float radius = ac.maxRadius;
-            bool plausible = halfSpan > 1f && (radius <= 0f || halfSpan >= 0.3f * radius);
-            if (plausible || spanTries >= 10 || Time.time < spanNextTime) return;
-            halfSpan = MeasureHalfSpan(ac);
-            spanTries++;
-            spanNextTime = Time.time + 2f;
-            plausible = halfSpan > 1f && (radius <= 0f || halfSpan >= 0.3f * radius);
-            if (!plausible && spanTries >= 10 && radius > 1f) halfSpan = 0.6f * radius;
-            if (plausible || spanTries >= 10) Log.LogInfo("Half span of " + (ac.definition != null ? ac.definition.name : "aircraft") + ": " + halfSpan.ToString("0.0", CultureInfo.InvariantCulture) + " m (radius " + radius.ToString("0.0", CultureInfo.InvariantCulture) + " m)");
-        }
-
-        /// <summary>
         /// How quickly the ailerons turn, from the control surface with the most roll travel. Asked for again for a while when there
         /// is none: an aircraft may still be put together. One without any (UH-90) keeps 0; helicopters do not use it.
         /// Aircraft.controlSurfaces is no help (the game lists only its split air brakes there), nor are the children of the
@@ -1221,53 +1255,6 @@ namespace MouseAimFlight
                 most = range;
                 ailerons.Speed = speed / range;
             }
-        }
-
-        private static float MeasureHalfSpan(Aircraft ac)
-        {
-            float best = 0f;
-            try
-            {
-                Transform root = ac.cockpit != null ? ac.cockpit.xform : ac.transform;
-                foreach (MeshFilter mf in ac.GetComponentsInChildren<MeshFilter>(true))
-                    if (mf != null && mf.sharedMesh != null) best = Mathf.Max(best, SideExtent(root, mf.transform, mf.sharedMesh.bounds));
-                foreach (SkinnedMeshRenderer sr in ac.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-                    if (sr != null && sr.sharedMesh != null) best = Mathf.Max(best, SideExtent(root, sr.transform, sr.sharedMesh.bounds));
-                foreach (Collider c in ac.GetComponentsInChildren<Collider>(true))
-                {
-                    if (c == null || c.isTrigger) continue;
-                    BoxCollider bc = c as BoxCollider;
-                    MeshCollider mc = c as MeshCollider;
-                    SphereCollider sc = c as SphereCollider;
-                    CapsuleCollider cc = c as CapsuleCollider;
-                    Bounds b;
-                    if (bc != null) b = new Bounds(bc.center, bc.size);
-                    else if (mc != null && mc.sharedMesh != null) b = mc.sharedMesh.bounds;
-                    else if (sc != null) b = new Bounds(sc.center, Vector3.one * (2f * sc.radius));
-                    else if (cc != null) b = new Bounds(cc.center, new Vector3(cc.direction == 0 ? cc.height : 2f * cc.radius, cc.direction == 1 ? cc.height : 2f * cc.radius, cc.direction == 2 ? cc.height : 2f * cc.radius));
-                    else continue;
-                    best = Mathf.Max(best, SideExtent(root, c.transform, b));
-                }
-            }
-            catch (Exception e)
-            {
-                Log.LogWarning("Could not measure the wing span: " + e.Message);
-                return 0f;
-            }
-            // sanity: a fighter is ~5-8 m, a transport ~20 m; beyond that a stray part got in
-            return best > 1f && best < 40f ? best : 0f;
-        }
-
-        private static float SideExtent(Transform root, Transform t, Bounds b)
-        {
-            float best = 0f;
-            for (int i = 0; i < 8; i++)
-            {
-                Vector3 c = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
-                float x = Mathf.Abs(root.InverseTransformPoint(t.TransformPoint(c)).x);
-                if (x > best) best = x;
-            }
-            return best;
         }
 
         private AircraftState BuildState(Aircraft ac, Rigidbody rb, float bloodPressure, bool isHelo)
@@ -1345,7 +1332,10 @@ namespace MouseAimFlight
                     st.FbwRollTightness = tight;
                 }
             }
-            st.HalfSpan = halfSpan;
+            st.HalfSpan = wingTips.HalfSpan;
+            st.TipUp = wingTips.Up;
+            st.TipAhead = wingTips.Ahead;
+            st.OriginHeight = ac.definition.spawnOffset.y;
             st.GForce = Mathf.Abs(lastPilotG);
             st.GLimit = GLimitFor(bloodPressure);
             lastGLimit = st.GLimit;
@@ -1536,6 +1526,7 @@ namespace MouseAimFlight
             r[c++] = st.AileronDamping;
             r[c++] = st.RollTrim;
             r[c++] = st.RollPush;
+            r[c++] = ran && o.BankLimit > 0f ? o.BankLimit : float.NaN;
             recorder.Commit();
         }
 
@@ -1591,8 +1582,8 @@ namespace MouseAimFlight
             h.AppendLine("# instructor: " + FlightRecorder.DumpFields(prm));
             Settings.CopyTo(heloPrm);
             h.AppendLine("# helicopter: " + FlightRecorder.DumpFields(heloPrm) + (Current != null ? ", rateScale=" + HeloRateScale(Current).ToString("0.00") : ""));
-            h.AppendLine(string.Format(ci, "# rollLearned A={0} B={1} (valid={2}), halfSpan={3} m, hudLayout={4}, gLocProtection={5}",
-                rollLearner.A, rollLearner.B, rollLearner.Valid, halfSpan, Settings.ThirdPersonHudLayout.Value, Settings.GLocProtection.Value));
+            h.AppendLine(string.Format(ci, "# rollLearned A={0} B={1} (valid={2}), halfSpan={3} m, wingTips up={6} m ahead={7} m, hudLayout={4}, gLocProtection={5}",
+                rollLearner.A, rollLearner.B, rollLearner.Valid, wingTips.HalfSpan, Settings.ThirdPersonHudLayout.Value, Settings.GLocProtection.Value, wingTips.Up, wingTips.Ahead));
             h.AppendLine(string.Format(ci, "# ailerons: speed={0} 1/s, learned A={1} B={2} (valid={3})", ailerons.Speed, ailerons.A, ailerons.B, ailerons.Valid));
             return h.ToString();
         }
@@ -1922,7 +1913,7 @@ namespace MouseAimFlight
                     o.Pitch, o.Roll, o.Yaw, o.PitchGainScale, o.RollGainScale,
                     o.AoA, o.GroundUrgency, o.GroundYield ? " (aim on ground)" : "", Current.radarAlt,
                     rollLearner.Valid ? rollLearner.A.ToString("0.0", CultureInfo.InvariantCulture) + "/" + rollLearner.B.ToString("0.0", CultureInfo.InvariantCulture) : "-",
-                    halfSpan, lastPilotG, lastBloodPressure, lastGLimit, o.PullLimit, lastWasHelo ? "HELO   " : "", recorder.Count);
+                    wingTips.HalfSpan, lastPilotG, lastBloodPressure, lastGLimit, o.PullLimit, lastWasHelo ? "HELO   " : "", recorder.Count);
             }
             else
             {

@@ -18,7 +18,7 @@
 //   - the stick sized from the roll rate the aircraft really settles at per unit stick, learned in flight
 //     (RollLearner: authority and damping) - heavily damped aircraft such as the PB-22 fall far short of what
 //     the fly-by-wire nominally promises; slow rollers keep the bank within 90 deg for an aim near the horizon
-//   - bank limited near the ground by the wing span (the lower tip keeps WingtipClearance)
+//   - bank limited near the ground by where the wing tips are and by how fast it sinks (the lower tip keeps WingtipClearance)
 //   - pitch gain rising with airspeed (the fly-by-wire pitch channel commands g: pitch rate per stick ~ 1/V)
 //   - rudder for the last few degrees only (the fly-by-wire takes it as a yaw-rate demand)
 //   - gentle nose-wheel steering from the current heading error (no rate terms, they made the game's yaw
@@ -103,6 +103,7 @@ namespace MouseAimFlight
         internal bool Legacy133 = false;
         internal bool Legacy134 = false;
         internal bool Legacy152 = false;
+        internal bool LateBankLimit = false;    // the bank limit of 1.5.3 (which left the pitch angle out): for the height right now, and none within a few metres of the ground
         internal bool Before153 { get { return Legacy152 || Legacy134 || Legacy133 || Legacy132 || Legacy131 || Legacy110; } }
         // Fixed parts of the 1.4.0 law, here so the offline experiments can vary them (not in the config):
         internal bool SliceTurns = true;        // finish a turn onto an aim below by rolling past the horizontal (latched)
@@ -149,6 +150,9 @@ namespace MouseAimFlight
         public float FbwRemap;          // the fly-by-wire's remap factor now (1 = it holds roll rates, toward 0 = direct aileron)
         public float FbwRollTightness;  // the fly-by-wire's roll rate-loop gain
         public float HalfSpan;          // m, half the wing span (0 = unknown: no wing-tip bank limit)
+        public float TipUp;             // m, the wing tips above the aircraft's origin, their lowest point
+        public float TipAhead;          // m, the wing tips before it, their rearmost point (below 0 = behind)
+        public float OriginHeight;      // m, that origin above the point the radar altitude counts from (the wheels)
         public float GForce;            // g the pilot feels now
         public float GLimit;            // g the pilot may pull now (0 = no limit), from the game's blackout model
         public float PitchRatePerStick; // rad/s of pitch rate the fly-by-wire asks per unit stick now (0 = unknown)
@@ -174,6 +178,7 @@ namespace MouseAimFlight
         public float PullLimit;     // 0..1 cap on the pull from the blackout protection (1 = none)
         public float PitchCap;      // cap on the pull from the angle-of-attack limit (1 = none, below 0 = unloading)
         public float RollHold;      // 1 = the roll follows the aim, 0 = the bank is held (the player flies the pitch himself)
+        public float BankLimit;     // deg of bank that the wing tips leave room for near the ground (0 = no limit)
         public Vector3 EffectiveAim;
     }
 
@@ -221,6 +226,21 @@ namespace MouseAimFlight
         private const float PathRateTime = 0.3f; // s
         private bool hasPrevAoA;
         private float prevRollErrAbs;           // rad: roll still wanted at the last step
+        private bool hasGround;                 // the ground under the aircraft, see Sinking
+        private float groundAlt, climbed, groundAge; // m: the last height above it, and what the aircraft has climbed since then; s: how long ago that was
+        private float groundRise;               // m/s at which it comes up along the way (below 0: it falls away), low-passed
+        private float lastRise, riseBefore;     // ... as measured the last time and the time before
+        private const float GroundRiseTime = 0.5f; // s
+        private Vector3 lastVelocity;           // m/s
+        private float climbGrowth;              // m/s^2 at which the climb rate goes up, low-passed
+        private float liftCarried;              // g, low-passed
+        private float liftHoped;                // g the wings can be counted on to carry, at most 2, see Sinking
+        private float liftHeld;                 // g they have carried over the last seconds
+        private const float SinkTime = 3f;      // s, see HoldingBank: in no less than this may a descent use up the height that is left
+        private const float StopShare = 0.35f;  // the part of the lift with which that is ended in a hard turn
+        private const float SinkGain = 0.5f;    // 1/s: how hard it is brought down to that
+        private const float LimitGain = 0.7f;   // 1/s: at least, for coming back to the bank limit (RollGain is 0.3 for a slow C-75)
+        private const float LimitHold = 2f;     // see RollCommand: how firmly a roll towards the bank limit is kept to the rate asked for
         private bool sliceMode;                 // finishing a turn onto an aim below with the lift past the horizontal
         private const float GGovernorRate = 4f; // 1/s: how fast the pull cap follows the g excess (relative to the limit)
         private const float GGovernorP = 0.5f;  // cap change per unit of relative g excess: damps the cap (alone, it swung 7.2 -> 4.4 -> 6.2 g)
@@ -252,6 +272,7 @@ namespace MouseAimFlight
             aoaRate = 0f;
             prevRollErrAbs = 0f;
             sliceMode = false;
+            hasGround = false;
         }
 
         public InstructorOutput Step(AircraftState s, Vector3 desired, InstructorParams p, float dt)
@@ -439,14 +460,25 @@ namespace MouseAimFlight
                 hold = Mathf.Lerp(1f, follow, s.ManualPitchWeight);
             }
             o.RollHold = hold;
-            float roll;
+            float roll, held = 0f;                  // held: rad by which the bank limit falls short of the bank the aim needs
+            Descent down = Sinking(s, rawAim, dt);
             if (p.Legacy110)
                 roll = (p.SpeedScheduling && s.QRatio > 0f ? 1f / Mathf.Sqrt(Mathf.Max(qr, 1f)) : 1f) * (2.5f * rollErr + 0.08f * rate.z);
             else
-                roll = RollCommand(s, p, rollErr, -rate.z, qr, hold, ref o);
+                roll = RollCommand(s, p, rollErr, -rate.z, qr, hold, down, ref o, out held);
 
             // 406, elevator: the error measured in the pitch plane (~ atan2(d.y, d.z) for small angles).
             float pitchErr = offRad * sideN.y;
+            if (held > 0f)
+            {
+                // With the wings held flatter than it needs, an aim far to the side or behind lies beside or below the nose, and nothing
+                // pulled: out of a shallow descent the aircraft flew on down into the ground. Until the bank is there, bring the
+                // flight path up to where the aim is. (Not with the aim near the nose: there the player holds the nose above the path
+                // himself, and an approach that is corrected to the side would never come down.)
+                float path = Mathf.Asin(Mathf.Clamp(s.Velocity.y / Mathf.Max(s.Velocity.magnitude, 1f), -1f, 1f));
+                float lift = (aimElev - path) * Mathf.Max(0f, Mathf.Cos(phiLevel));
+                pitchErr = Mathf.Lerp(pitchErr, Mathf.Max(pitchErr, lift), SmoothStep(0f, 20f * Mathf.Deg2Rad, held) * SmoothStep(20f, 60f, off));
+            }
             // With a fly-by-wire the pitch channel already holds pitch rates; judging the pitch error a full LeadTime
             // ahead added ~70 % more pitch-rate feedback on top of it, and above ~285 m/s an F-16's fly-by-wire
             // (stabilator driven through an integrator limited to 2 /s) went into a 6 Hz limit cycle: the tail
@@ -842,35 +874,71 @@ namespace MouseAimFlight
         /// ~0.5 rad/s per unit stick against a nominal 3), so the learned steady roll rate per stick is used when
         /// it is lower - otherwise such aircraft got a fifth of the stick they needed and rolled out at 10 deg/s.
         /// </summary>
-        private static float RollCommand(AircraftState s, InstructorParams p, float rollErrPredicted, float rollRate, float qr, float hold, ref InstructorOutput o)
+        /// <param name="held">rad by which the bank limit falls short of the bank asked for</param>
+        private static float RollCommand(AircraftState s, InstructorParams p, float rollErrPredicted, float rollRate, float qr, float hold, Descent down, ref InstructorOutput o, out float held)
         {
             // Back from the predicted to the current attitude: rolling right turns the predicted frame right by p*T.
             // (hold < 1: the bank is being kept - less of the error counts, down to none.)
             float e = (rollErrPredicted + rollRate * Mathf.Max(0f, p.LeadTime)) * hold;
 
-            // Near the ground the bank is limited so the lower wing tip keeps WingtipClearance (lift-off, low flying).
-            if (p.WingtipClearance > 0f && s.HalfSpan > 0.5f && !s.OnGround)
-            {
-                float room = s.RadarAltitude - p.WingtipClearance;
-                float bank = BankAngle(s.Rotation);
-                if (room < s.HalfSpan && Mathf.Abs(bank) < 120f * Mathf.Deg2Rad)
-                {
-                    float maxBank = Mathf.Max(Mathf.Asin(Mathf.Clamp01(room / s.HalfSpan)), 2f * Mathf.Deg2Rad);
-                    e = Mathf.Clamp(bank + e, -maxBank, maxBank) - bank;
-                }
-            }
-
             float authorityRef = s.RollAuthority > 0f ? s.RollAuthority : p.RollAuthority;
             bool fix132 = !p.Legacy131 && !p.Legacy132;
             float authority = Mathf.Max(0.2f, authorityRef * Mathf.Clamp(qr, 0.15f, fix132 ? 8f : 2.5f)); // rad/s^2 at full aileron
-            // Effective error: what is left once the actuation lag and the stopping distance are taken off.
-            float stop = rollRate * Mathf.Abs(rollRate) / (2f * authority * Mathf.Clamp(p.RollStopMargin, 0.2f, 1f));
-            float eEff = e - rollRate * p.RollLagTime - stop;
-
             float k = p.RollGain;
             if (p.SpeedScheduling) k *= Mathf.Clamp(qr, 0.3f, 1.5f) * Mathf.Clamp(authorityRef / 5f, 0.5f, 1f);
             float perStick = s.RollRatePerStick > 0.1f ? s.RollRatePerStick : 3f;
             if (s.RollRateEff > 0.05f) perStick = Mathf.Min(perStick, s.RollRateEff);
+
+            float side = 0f, steady = 0f;           // on which side the bank is limited (+ = right), and how firmly a roll that way is kept to the rate asked for
+            held = 0f;
+            // Near the ground the bank is limited so the lower wing tip keeps WingtipClearance (take-off, low flying, landing).
+            if (p.WingtipClearance > 0f && s.HalfSpan > 0.5f && !(s.OnGround && p.LateBankLimit))
+            {
+                float bank = BankAngle(s.Rotation), sink = 0f;
+                if (!p.LateBankLimit)
+                {
+                    // On the way down it is the height at which the wings can be level that counts: a C-75 takes 5 s to come back from a
+                    // steep bank, and with a limit for the height it had it put a wing into the sea. Its fly-by-wire asks for 290 deg/s,
+                    // but no wing rolls faster than its tips can move, a share of the airspeed. Until the roll response has been
+                    // learned the aircraft is taken for a slow one.
+                    bool known = s.RollAuthority > 0f;
+                    float wings = (known ? 0.15f : 0.1f) * Mathf.Max(s.Velocity.magnitude, 30f) / s.HalfSpan, quick = Mathf.Min(perStick, wings);
+                    steady = LimitHold / quick * (1f - SmoothStep(3f, 8f, wings));
+                    sink = down.Sunk + Mathf.Max(0f, down.Rate) * (p.RollLagTime + (known ? 1f : 2f) / Mathf.Max(k, LimitGain) + Mathf.Abs(bank) / quick);
+                    // (it goes no lower than onto its wheels: the metre is for a bank that is beyond the limit even so)
+                    sink = Mathf.Min(sink, Mathf.Max(0f, s.RadarAltitude) + 1f);
+                }
+                float maxBank = BankLimit(s, p.WingtipClearance + sink);
+                if (!p.LateBankLimit) maxBank = Mathf.Min(maxBank, HoldingBank(s, p.WingtipClearance + sink, down, k));
+                if (maxBank < Mathf.PI && Mathf.Abs(bank) < 120f * Mathf.Deg2Rad)
+                {
+                    // The short way to a bank on the other side can be the one through inverted, which is barred here: go there the other
+                    // way round. (Sent to the limit on the side it was on, an aircraft hung there for up to 4 s, and did not pull.)
+                    float goal = bank + e;
+                    if (!p.LateBankLimit && Mathf.Abs(goal) > Mathf.PI) goal -= 2f * Mathf.PI * Mathf.Sign(goal);
+                    float target = Mathf.Clamp(goal, -maxBank, maxBank);
+                    o.BankLimit = maxBank * Mathf.Rad2Deg;
+                    if (!p.LateBankLimit)
+                    {
+                        held = Mathf.Max(0f, Mathf.Abs(goal) - maxBank);
+                        if (held > 0f) side = Mathf.Sign(goal);
+                        float over = Mathf.Abs(bank) - maxBank;
+                        if (over > 0f)
+                        {
+                            // Too steep already: back to the limit first, the steeper, the quicker, and to the other side only after that.
+                            // (The gain goes up and not the error, or the aircraft would stop rolling too late.)
+                            side = Mathf.Sign(bank);
+                            if (target * bank < 0f) target = 0f;
+                            k = Mathf.Max(k, LimitGain) * (1f + over / (15f * Mathf.Deg2Rad));
+                        }
+                    }
+                    e = target - bank;
+                }
+            }
+
+            // Effective error: what is left once the actuation lag and the stopping distance are taken off.
+            float stop = rollRate * Mathf.Abs(rollRate) / (2f * authority * Mathf.Clamp(p.RollStopMargin, 0.2f, 1f));
+            float eEff = e - rollRate * p.RollLagTime - stop;
             float rateCmd = Mathf.Clamp(k * eEff, -perStick, perStick);
             o.RollGainScale = k;
             o.RollRateCmd = rateCmd * Mathf.Rad2Deg;
@@ -899,6 +967,12 @@ namespace MouseAimFlight
                     if (!p.Before153 && s.AileronPower > 0f && s.AileronSpeed > 0f)
                         stick = LateAilerons(s, p, e, k, rollRate, qr, c1, c2, stick, ref o);
                 }
+                // Where the bank is limited the nose is brought to the aim with the rudder, and the sideslip rolls the aircraft on into the
+                // turn: at 7 deg/s with the stick in the middle a C-75 went 6 deg beyond the limit, 4 m at the wing tip. And what the
+                // fly-by-wire calls full stick is no guide to how much it takes against that: five times more roll than a C-75 can do.
+                // (Less and less of it, the faster the wings can roll: at 330 m/s it threw an FS-20 back by 40 deg, and its nose off the
+                // target of a gun run. But let go too early an FS-12 rocked in a turn held low, at 130 m/s from 73 to 84 deg and back.)
+                if (side != 0f) stick -= side * steady * Mathf.Max(0f, side * (rollRate - o.RollRateCmd * Mathf.Deg2Rad));
                 return stick;
             }
             // direct aileron: hold the asked rate against the aircraft's own roll damping, close the rate loop here
@@ -966,6 +1040,74 @@ namespace MouseAimFlight
             return groundYaw;
         }
 
+        /// <summary>The way down to the ground, for the bank limit.</summary>
+        private struct Descent
+        {
+            public float Rate;      // m/s at which the aircraft loses height above the ground (below 0: it gains some)
+            public float Growth;    // m/s^2 at which that rate goes up
+            public float Sunk;      // m it has lost since the game measured the radar altitude, which it does ten times a second only
+            public float Lift;      // g the wings can be counted on to carry (1 in level flight), at most 2
+            public float Pull;      // g they do carry, or will
+            public float Held;      // g they have carried over the last seconds
+            public float Wanted;    // m/s at which the player's own aim goes down
+            public float Off;       // deg from the nose to that aim
+        }
+
+        /// <summary>
+        /// How the aircraft loses height above the ground by going down. Down a mountainside that falls away as steeply it
+        /// loses none, though it sinks at 80 m/s, and may bank as in level flight. (Ground that comes up is left out: over hilly
+        /// country it would take the bank out of every turn.)
+        /// </summary>
+        private Descent Sinking(AircraftState s, Vector3 aim, float dt)
+        {
+            if (!hasGround)
+            {
+                hasGround = true;
+                groundAlt = s.RadarAltitude;
+                climbed = groundAge = groundRise = lastRise = riseBefore = climbGrowth = 0f;
+                lastVelocity = s.Velocity;
+                liftCarried = 1f;
+                liftHoped = 2f;
+                liftHeld = 1f;
+            }
+            Vector3 change = (s.Velocity - lastVelocity) / Mathf.Max(dt, 1e-3f), up = s.Rotation * Vector3.up;
+            lastVelocity = s.Velocity;
+            climbGrowth = Mathf.Lerp(climbGrowth, change.y, 1f - Mathf.Exp(-dt / 0.2f));
+            // (the game's own g leaves gravity out: it is 0 in level flight)
+            liftCarried = Mathf.Lerp(liftCarried, Vector3.Dot(change, up) / 9.81f + up.y, 1f - Mathf.Exp(-dt / 0.3f));
+            // At the start of a turn 2 g are taken for granted, the wings will carry them in a moment. In the turn, what they do carry
+            // counts: a slow aircraft has no 2 g to give, and one with the aim a few degrees aside does not ask for them. With a limit
+            // that counted on 2 g all the same they sank, levelled their wings in a hurry, came up and banked again, round after round.
+            // (More than 2 g are not counted on: the turns were no quicker for it, but two to four times lower.)
+            bool turning = Mathf.Abs(BankAngle(s.Rotation)) > 0.35f;
+            liftHoped = Mathf.Lerp(liftHoped, turning ? Mathf.Min(liftCarried, 2f) : 2f, 1f - Mathf.Exp(-dt / (turning ? 1f : 0.5f)));
+            liftHeld = Mathf.Lerp(liftHeld, Mathf.Max(1f, liftCarried), 1f - Mathf.Exp(-dt / 1.5f));
+            climbed += s.Velocity.y * dt;
+            groundAge += dt;
+            if (s.RadarAltitude != groundAlt || groundAge > 0.3f)
+            {
+                float rise = (climbed - (s.RadarAltitude - groundAlt)) / Mathf.Max(groundAge, 1e-3f);
+                // the middle one of the last three: a step - a building, a cliff, a ship - is no slope
+                float slope = Mathf.Max(Mathf.Min(rise, lastRise), Mathf.Min(Mathf.Max(rise, lastRise), riseBefore));
+                riseBefore = lastRise;
+                lastRise = rise;
+                if (Mathf.Abs(slope) < 0.85f * s.Velocity.magnitude) groundRise = Mathf.Lerp(groundRise, slope, 1f - Mathf.Exp(-groundAge / GroundRiseTime));
+                groundAlt = s.RadarAltitude;
+                climbed = groundAge = 0f;
+            }
+            float falls = Mathf.Min(0f, groundRise);
+            Descent d;
+            d.Rate = falls - s.Velocity.y;
+            d.Growth = -climbGrowth;
+            d.Sunk = Mathf.Max(0f, falls * groundAge - climbed);
+            d.Lift = liftHoped;
+            d.Pull = Mathf.Max(liftCarried, liftHoped);
+            d.Held = liftHeld;
+            d.Wanted = Mathf.Max(0f, -aim.y * s.Velocity.magnitude);
+            d.Off = Vector3.Angle(s.Rotation * Vector3.forward, aim);
+            return d;
+        }
+
         /// <summary>Bank angle relative to the horizon (rad, + = right wing down).</summary>
         private static float BankAngle(Quaternion rot)
         {
@@ -974,6 +1116,99 @@ namespace MouseAimFlight
             if (rh.sqrMagnitude < 1e-6f) return 0f;
             rh = rh.normalized;
             return Mathf.Atan2(Vector3.Dot(u, rh), Vector3.Dot(u, Vector3.up));
+        }
+
+        /// <summary>
+        /// The steepest bank (rad, pi = any) at which the lower wing tip stays this high above level ground. With the bank b, the
+        /// pitch angle a and the tip x to the side, y above and z before the aircraft's origin, the tip is
+        ///   (x sin b - y cos b) cos a - z sin a   below the origin, and x sin b - y cos b = r sin(b - atan(y / x)), r^2 = x^2 + y^2.
+        /// A high wing (or one that bends up) may bank more than its span says, a swept one less with the nose up.
+        /// </summary>
+        internal static float BankLimit(AircraftState s, float clearance)
+        {
+            float up = (s.Rotation * Vector3.forward).y;
+            float room = s.RadarAltitude + s.OriginHeight - clearance + Mathf.Min(0f, s.TipAhead * up);
+            room /= Mathf.Max(0.2f, Mathf.Sqrt(Mathf.Max(0f, 1f - up * up)));
+            float r = Mathf.Sqrt(s.HalfSpan * s.HalfSpan + s.TipUp * s.TipUp);
+            if (room >= r) return Mathf.PI;
+            return Mathf.Max(Mathf.Atan2(s.TipUp, s.HalfSpan) + Mathf.Asin(Mathf.Clamp(room / r, -1f, 1f)), 2f * Mathf.Deg2Rad);
+        }
+
+        /// <summary>
+        /// The steepest bank (rad, pi = any) with which the descent still comes to an end above that height. Levelling the wings at the
+        /// last moment is enough to keep the tip off the ground, but in a turn held low the aircraft rocked: on down at 85 deg of
+        /// bank, back to 25 deg in a hurry, up again with all the lift it had pulled, and so on every ten seconds. So the sink rate
+        /// may be the smaller, the less height there is left until that moment, and the bank only as steep as lets the lift
+        /// bring it down to that: a few degrees less in good time, and the turn goes on at one height.
+        /// (Where the player aims below the horizon he wants to go down, and only what goes beyond that counts, as long as there is height
+        /// left for it: with the aim 4 deg down all the way round it would be the last moment again that ends the descent. In a hard turn
+        /// that has to begin in good time as well: with the aim 12 deg down an aircraft at 330 m/s sinks at 69, and no wing takes
+        /// that away in the last second. So the descent may be only as quick as a part of the lift brings to an end in the height
+        /// there is, and that part is asked for all the way. With the wings carrying little, in an approach or at the
+        /// start of a gun run, it is the player who pulls up, and so it is with the nose nearly on the aim, or with the aim far below
+        /// the horizon, on something on the ground: held back like that, a dive at a target far to the side never came onto it.
+        /// In a steep dive the lift has to be turned to the aim before anything else: with the wings held nearly level, 2500 m
+        /// up, an aircraft neither turned to an aim on the horizon nor pulled out. A dive is what goes down much more steeply than
+        /// the player aims: with the aim 10 deg down and 120 deg aside the path came to 18, and with the limit gone from there on
+        /// to 45, into the ground. With the aim far down it is a dive in any case.
+        /// Except where the aim is not far down and the wings have carried all they can for some seconds: held on and on with the aim far to
+        /// the side, a hard turn can become a spiral dive by itself. An FS-12 that had lost its speed went from 2200 m into the sea at
+        /// 59 deg, with the aim 9 deg down all the way. There the bank may only be as steep as leaves room for the arc back to level flight.)
+        /// </summary>
+        /// <param name="clearance">m, with what is lost until the wings are level</param>
+        /// <param name="gain">1/s: how firmly the aircraft is rolled to the bank it is to have</param>
+        private static float HoldingBank(AircraftState s, float clearance, Descent down, float gain)
+        {
+            float speed = Mathf.Max(s.Velocity.magnitude, 1f), shallow = 1f - SmoothStep(0.24f, 0.42f, down.Wanted / speed);    // the aim from 14 to 25 deg down
+            float steep = SmoothStep(0.26f, 0.5f, (down.Rate - shallow * down.Wanted) / speed);     // from 15 to 30 deg down, or more than a shallow aim
+            float spiral = shallow * SmoothStep(1.2f, 1.8f, down.Held) * SmoothStep(0.75f, 0.95f, down.Held / Mathf.Max(down.Pull, 1f)), free = steep * (1f - spiral);
+            if (free >= 1f) return Mathf.PI;
+            float fall = Mathf.Clamp01(down.Rate / speed), arc = 1f - Mathf.Sqrt(1f - fall * fall);
+            float up = (s.Rotation * Vector3.forward).y, tilt = Mathf.Atan2(s.TipUp, s.HalfSpan);
+            float r = Mathf.Max(0.2f, Mathf.Sqrt(Mathf.Max(0f, 1f - up * up))) * Mathf.Sqrt(s.HalfSpan * s.HalfSpan + s.TipUp * s.TipUp);
+            float room = s.RadarAltitude + s.OriginHeight - clearance + Mathf.Min(0f, s.TipAhead * up);
+            // What the sink rate will be by the time a roll tells is what counts: in a second, or later where the aircraft is rolled
+            // gently. With a second for all of them an AB-4 rocked by 10 deg every five seconds in a turn held low at 145 m/s (its
+            // ailerons have little left at the angle of attack it turned with), and one at 100 m/s by up to 70.
+            float late = Mathf.Max(1f, 1f / Mathf.Max(gain, 0.3f));
+            float lift = Mathf.Max(down.Lift, 1.05f), brake = 9.81f * Mathf.Max(0.2f * (lift - 1f), 0.1f);
+            // The more the wings carry, the more each degree of bank does. With the bank worked out for 2 g an aircraft that pulled 9 was
+            // sent to and fro in a turn held low: the model of an FS-20 at 250 m/s between 75 and 90 deg, nearly once a second (in the
+            // game, at 270 m/s and 7 g, it was steady). So it goes by the lift there is, less a reserve with which the turn goes on at
+            // the same height as with 2 g.
+            float pull = Mathf.Max(down.Pull, lift), reserve = 9.81f * (1f - lift / pull);
+            float stop = 9.81f * Mathf.Max(StopShare * (pull - 1f), 0.1f), way = stop * late;
+            float hard = SmoothStep(2f, 7f, down.Held) * shallow * SmoothStep(4f, 10f, down.Off);
+            // (at the start of a turn the aircraft drops for a moment, until the wings carry what they will)
+            float rate = down.Rate + Mathf.Min(down.Growth, 5f) * late;
+            float least = 30f * Mathf.Deg2Rad, most = 120f * Mathf.Deg2Rad;
+            for (int i = 0; i < 12; i++)
+            {
+                float bank = i == 0 ? most : 0.5f * (least + most);
+                float left = room - r * Mathf.Sin(Mathf.Min(bank - tilt, 0.5f * Mathf.PI));
+                float may = left > 0f ? Mathf.Min(Mathf.Sqrt(2f * brake * left), left / SinkTime) : -Mathf.Sqrt(-2f * brake * left);
+                float slows = brake * Mathf.Clamp01(rate / Mathf.Max(may, 1f)), wanted = 0f;
+                if (left > 0f)
+                {
+                    // the sink rate from which the descent still ends in the height that is left if that begins only when a roll tells
+                    float can = Mathf.Sqrt(way * way + 2f * stop * left) - way;
+                    wanted = Mathf.Lerp(Mathf.Min(down.Wanted, left / late), Mathf.Min(down.Wanted, can), hard);
+                    if (can < down.Wanted) slows += hard * stop / (can + way) * Mathf.Clamp(rate, 0f, can);
+                }
+                float need = slows + SinkGain * (rate - wanted - may) + reserve;
+                if (steep * spiral > 0f)
+                {
+                    // how many g beyond 1 the arc takes in the height that is left (it is no matter yet while that is a tenth of what the wings carry)
+                    float beyond = left > 0f ? arc / Mathf.Max(Mathf.Exp(9.81f * left / (speed * speed)) - 1f, 1e-3f) : 1e3f;
+                    float counts = SmoothStep(0.1f, StopShare, beyond / Mathf.Max(pull - 1f, 0.05f));
+                    need = Mathf.Lerp(need, Mathf.Lerp(-9.81f * (pull + 1f), 9.81f * beyond, counts), steep * spiral);
+                }
+                bool enough = 9.81f * (pull * Mathf.Cos(bank) - 1f) >= need;
+                if (i == 0 && enough) return Mathf.PI;
+                if (enough) least = bank;
+                else most = bank;
+            }
+            return Mathf.Lerp(least, Mathf.PI, free);
         }
 
         /// <summary>

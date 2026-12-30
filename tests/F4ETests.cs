@@ -165,7 +165,7 @@ internal static class F4ETests
         s.FlyByWire = true;
         s.FbwActive = true;
         s.RollRatePerStick = m.RollRatePerStick;
-        s.HalfSpan = opt.NoSpan ? 0f : m.HalfSpan;
+        if (!opt.NoSpan) m.TipsInto(ref s);
         s.GForce = m.G;
         s.GLimit = opt.GLimit;
         s.PitchRatePerStick = m.PitchRatePerStick;
@@ -335,7 +335,7 @@ internal static class F4ETests
             if (!ground && m.Alt < 30f)
             {
                 r.MaxBankLow = Mathf.Max(r.MaxBankLow, bank);
-                if (bank < 120f) r.TipIntrusion = Mathf.Max(r.TipIntrusion, m.HalfSpan * Mathf.Sin(bank * Mathf.Deg2Rad) - m.Alt);
+                if (bank < 120f) r.TipIntrusion = Mathf.Max(r.TipIntrusion, -m.TipHeight);
             }
             r.MaxRollRate = Mathf.Max(r.MaxRollRate, Mathf.Abs(m.P) * Mathf.Rad2Deg);
             if (Mathf.Abs(o.Roll) > 0.3f && prevRoll != 0f && Mathf.Sign(o.Roll) != prevRoll) r.RollReversals++;

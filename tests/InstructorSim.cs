@@ -334,6 +334,7 @@ internal static class InstructorSim
         LevelHoldTests.Run(prm, Expect);
         PitchSwingTests.Run(prm, Expect);
         QuickRollTests.Run(prm, Expect);
+        BankLimitTests.Run(prm, Expect);
         LangTests.Run(Expect);
 
         Console.WriteLine();
@@ -546,7 +547,7 @@ internal static class InstructorSim
             s.FlyByWire = true;
             s.FbwActive = true;
             s.RollRatePerStick = m.RollRatePerStick;
-            s.HalfSpan = m.HalfSpan;
+            m.TipsInto(ref s);
             s.GForce = m.G;
             if (l.Valid)
             {
@@ -890,7 +891,7 @@ internal static class InstructorSim
         AgileModel m = new AgileModel(speed, false);
         m.FbwCorner = 160f; m.MaxRollAngVel = 10f; m.RollTightness = 0.2f; m.PFactor = 6f; m.DFactor = 1.5f; m.IFactor = 0f;
         m.AlphaLimiter = 27f; m.AlphaStrength = 0.05f; m.RollA = 12.9f; m.RollB = 4f;
-        m.LiftSlope = 0.036f; m.LiftZero = 0.8f; m.LiftKnee = 20f; m.LiftTop = 27f; m.Span = 5.7f;
+        m.LiftSlope = 0.036f; m.LiftZero = 0.8f; m.LiftKnee = 20f; m.LiftTop = 27f; m.SetTips(7.11f, -0.03f, -2.46f, 2.3f);
         if (fcs) { m.DirectRollYaw = true; m.PitchStickLag = 0.5f; }
         m.Rho = AgileModel.Density(alt);
         return m;

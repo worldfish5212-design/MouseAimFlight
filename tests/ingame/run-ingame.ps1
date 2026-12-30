@@ -8,6 +8,12 @@
 # Usage:  powershell -ExecutionPolicy Bypass -File run-ingame.ps1 [-Aircraft Multirole1] [-Mission "<name>"]
 #   -Ground              out of a hangar with the engines off: the view before, during and after the start-up sequence
 #   -Hud                 the HUD checks instead of the flight: weapon display settings, gun reticle, hit marker
+#   -Vortex              rotorcraft: the "VORTEX RING STATE" warning in the F5 view, off and on
+#   -Low                 turns low over the sea, from 100 m on (-Altitude): do the wing tips stay clear of it? (-Aircraft, -Speed;
+#                        above 230 m/s with more of them, up to nine minutes)
+#   -Runway              down to a runway with the aim over to the right and to the left all the way, three seconds on the
+#                        wheels, and up again into a turn: do the wing tips stay clear of the ground? (-Aircraft, -Speed)
+#   -Outline             the size and shape of every aircraft in the air, to a file
 #   -Size                the size settings of the F5 view's HUD and the free-look sensitivity; with -Ground the sizes
 #                        around the start-up sequence
 #   -Layout              the HUD layout editor (F11 in the F5 view), with a simulated mouse; with -Ground opened
@@ -52,6 +58,10 @@ param(
     [switch]$KeepSpeed,
     [switch]$Ground,
     [switch]$Hud,
+    [switch]$Vortex,
+    [switch]$Outline,
+    [switch]$Low,
+    [switch]$Runway,
     [switch]$Size,
     [switch]$Layout,
     [switch]$Hold,
@@ -73,7 +83,7 @@ param(
     [string]$Keep = '',
     [switch]$RealMouse,
     [int]$ScreenHeight = 0,
-    [int]$CloseAfter = 600,
+    [int]$CloseAfter = 900,
     [string]$ModDll = '',
     [string]$SeedConfig = ''
 )
@@ -81,6 +91,7 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $repo = Split-Path -Parent (Split-Path -Parent $here)
 
+if ($Low -and -not $PSBoundParameters.ContainsKey('Altitude')) { $Altitude = 100 }
 if ($Replay) {
     if (-not $Swing) { throw '-Replay needs -Swing.' }
     $parts = $Replay -split '\|'
@@ -125,14 +136,14 @@ else { & (Join-Path $repo 'plugin\build.ps1') -GameDir $GameDir -OutDir (Join-Pa
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $managed = Join-Path $GameDir 'NuclearOption_Data\Managed'
 $core = Join-Path $GameDir 'BepInEx\core'
-$refs = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'netstandard.dll', 'Assembly-CSharp.dll', 'Assembly-CSharp-firstpass.dll', 'Rewired_Core.dll', 'Mirage.dll') |
+$refs = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'netstandard.dll', 'Assembly-CSharp.dll', 'Assembly-CSharp-firstpass.dll', 'Rewired_Core.dll', 'Mirage.dll', 'Unity.TextMeshPro.dll') |
     ForEach-Object { Join-Path $managed $_ }
 $refs += (Join-Path $core 'BepInEx.dll'), (Join-Path $core '0Harmony.dll')
 $refs += Get-ChildItem -LiteralPath $managed -Filter 'UnityEngine*.dll' | ForEach-Object { $_.FullName }
 $probeOut = Join-Path $plug 'MafProbe\MafProbe.dll'
 $cscArgs = @('/nologo', '/noconfig', '/nostdlib+', '/target:library', '/optimize+', '/debug-', '/warn:4', '/nowarn:1701,1702', "/out:$probeOut")
 foreach ($r in $refs) { $cscArgs += "/reference:$r" }
-$cscArgs += (Join-Path $here 'MafProbe.cs'), (Join-Path $here 'MafProbeLayout.cs'), (Join-Path $here 'MafProbeSwing.cs'), (Join-Path $here 'MafProbeTexts.cs')
+$cscArgs += (Join-Path $here 'MafProbe.cs'), (Join-Path $here 'MafProbeLayout.cs'), (Join-Path $here 'MafProbeSwing.cs'), (Join-Path $here 'MafProbeTexts.cs'), (Join-Path $here 'MafProbeVortex.cs'), (Join-Path $here 'MafProbeLow.cs'), (Join-Path $here 'MafProbeRunway.cs')
 & $csc @cscArgs
 if ($LASTEXITCODE -ne 0) { throw "csc (probe) failed with exit code $LASTEXITCODE" }
 
@@ -146,7 +157,7 @@ if (-not $RealMouse) {
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $out = Join-Path $here "results\run_$stamp"
 New-Item -ItemType Directory -Force $out | Out-Null
-[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("keepSpeed=" + [int][bool]$KeepSpeed), ("ground=" + [int][bool]$Ground), ("hud=" + [int][bool]$Hud), ("size=" + [int][bool]$Size), ("layout=" + [int][bool]$Layout), ("hold=" + [int][bool]$Hold), ("hills=" + [int][bool]$Hills), ("swing=" + [int][bool]$Swing), ("rolls=" + [int][bool]$Rolls), "replay=$Replay", "scan=$Scan", ("assistOff=" + [int][bool]$AssistOff), ("heavy=" + [int][bool]$Heavy), ("light=" + [int][bool]$Light), ("oneSided=" + $OneSided.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("extra=" + [int][bool]$Extra), ("rough=" + [int][bool]$Rough), ("texts=" + [int][bool]$Texts), "language=$Language", "keep=$Keep", ("realMouse=" + [int][bool]$RealMouse), "front=$front", "screen=$ScreenHeight"))
+[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("keepSpeed=" + [int][bool]$KeepSpeed), ("ground=" + [int][bool]$Ground), ("hud=" + [int][bool]$Hud), ("vortex=" + [int][bool]$Vortex), ("outline=" + [int][bool]$Outline), ("low=" + [int][bool]$Low), ("runway=" + [int][bool]$Runway), ("size=" + [int][bool]$Size), ("layout=" + [int][bool]$Layout), ("hold=" + [int][bool]$Hold), ("hills=" + [int][bool]$Hills), ("swing=" + [int][bool]$Swing), ("rolls=" + [int][bool]$Rolls), "replay=$Replay", "scan=$Scan", ("assistOff=" + [int][bool]$AssistOff), ("heavy=" + [int][bool]$Heavy), ("light=" + [int][bool]$Light), ("oneSided=" + $OneSided.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("extra=" + [int][bool]$Extra), ("rough=" + [int][bool]$Rough), ("texts=" + [int][bool]$Texts), "language=$Language", "keep=$Keep", ("realMouse=" + [int][bool]$RealMouse), "front=$front", "screen=$ScreenHeight"))
 
 # what the run would otherwise change: Unity's own window settings and the recent-missions list
 $regKey = 'Software\Shockfront\NuclearOption'

@@ -35,7 +35,7 @@ internal sealed class AgileModel : CalibratedModel
     private float aileronAt;
     public Airframe Parts;                  // instead of everything the air does in this model
     public float Nb = 3f, Nr = 0.8f, Ndr = 2f, Lb = -4f, SideSlope = 3f; // at 15 kPa; side force m/s^2 per rad per kPa
-    public float Span = 2.4f;
+    public float Span;                      // half of it (tests/BankLimitTests.cs has the wing tips of all aircraft)
     public bool DirectControls;             // no fly-by-wire filter at all (an aircraft whose controls another mod owns)
     public bool DirectRollYaw;              // ... or only roll and yaw go straight to the surfaces (as recorded on a KR-67 with its own flight-control mod)
     public float PitchStickLag;             // s: a flight-control system that follows the pitch stick slowly (0 = none)
@@ -55,6 +55,15 @@ internal sealed class AgileModel : CalibratedModel
     {
         Speed = speed;
         Ground = ground;
+        SetTips(4.65f, -0.27f, -4.08f, 2.3f);
+    }
+
+    public void SetTips(float side, float up, float ahead, float origin)
+    {
+        Span = side;
+        TipUp = up;
+        TipAhead = ahead;
+        OriginHeight = origin;
     }
 
     /// <summary>Air density of the game against altitude, fitted to the fly-by-wire values in the records.</summary>

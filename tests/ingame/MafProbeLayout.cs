@@ -1674,7 +1674,8 @@ namespace MafProbe
                 top.ToString("0") + " m; below " + below.ToString("0") + " m, radar altitude " + aircraft.radarAlt.ToString("0") + " m; " + (w.Elapsed.TotalMilliseconds * 1000.0 / n).ToString("0.0", CultureInfo.InvariantCulture) + " us each");
 
             // strips: never lower than the highest of a close grid of places on it, and as a rule not higher either
-            float half = (float)AccessTools.Field(mcType, "halfSpan").GetValue(Mc), under = 0f, above = 0f;
+            object wings = AccessTools.Field(mcType, "wingTips") != null ? F("wingTips") : null;     // up to 1.5.3 only a span
+            float half = wings != null ? (float)AccessTools.Field(wings.GetType(), "HalfSpan").GetValue(wings) : (float)F("halfSpan"), under = 0f, above = 0f;
             int strips = 0, higher = 0, bad = 0;
             double us = 0.0;
             string worst = "";

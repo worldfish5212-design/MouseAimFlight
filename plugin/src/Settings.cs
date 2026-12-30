@@ -304,8 +304,8 @@ namespace MouseAimFlight
                 "有电传的飞机高速时（同上）俯仰杆量的平滑时间（秒），滤掉高频抖动。0 = 不平滑。",
                 "Aircraft with fly-by-wire at high speed (as for PitchLeadFbw): smoothing time of the pitch stick in seconds, against fast jitter. 0 = no smoothing."));
             WingtipClearance = F(c, I, "WingtipClearance", 1.5f, 0f, 10f, Lang.T(
-                "贴地时下侧翼尖至少保留的离地高度（米）：按翼展算出此高度下的最大坡度，离地越高允许越大，高过半翼展后不再限制。0 = 不限制。",
-                "Height in metres that the lower wing tip keeps above the ground: the wing span gives the steepest bank for the current height. The higher, the more bank is allowed; above half the wing span there is no limit. 0 = no limit."));
+                "贴地时下侧翼尖至少保留的离地高度（米）：按翼尖的实际位置和当前高度算出最大坡度，离地越高允许越大。机翼改平需要时间，坡度太大时飞机又会往下沉，所以下沉时限制得更早，滚转慢的大飞机尤其如此。0 = 不限制。",
+                "Height in metres that the lower wing tip keeps above the ground: the steepest bank follows from where the wing tips are and from the current height. The higher, the more bank is allowed. It takes time to level the wings, and in too steep a bank the aircraft sinks, so on the way down the limit comes earlier, above all for large aircraft that roll slowly. 0 = no limit."));
             SlowRollBankLimit = c.Bind(I, "SlowRollBankLimit", true, Lang.T(
                 "滚转慢的飞机（满杆不到约 85°/s）在瞄准点接近地平线时，坡度不超过 90°（不为了压低机头而滚过头倒飞拉杆，改由重力压低机头），避免回滚太慢而大量掉高度。瞄准点在地平线以下很多时照常可以滚转倒飞俯冲。",
                 "Aircraft that roll slowly (less than about 85°/s at full stick) do not bank past 90° while the aim is near the horizon: they let gravity lower the nose instead of rolling over and pulling, because rolling back takes them too long and costs a lot of altitude. With the aim far below the horizon they still roll over into a dive."));

@@ -228,9 +228,9 @@ namespace MafProbe
         }
 
         /// <summary>Level at an altitude, the nose above the flight path by the angle of attack; the aim moves slowly.</summary>
-        private IEnumerator Level(float goal, float perMetre, float seconds, bool watch)
+        private IEnumerator Level(float goal, float perMetre, float seconds, bool watch, Vector3 course = default(Vector3))
         {
-            Vector3 flat = Vector3.ProjectOnPlane(aircraft.cockpit.xform.forward, Vector3.up).normalized;
+            Vector3 flat = course != Vector3.zero ? course : Vector3.ProjectOnPlane(aircraft.cockpit.xform.forward, Vector3.up).normalized;
             float t0 = Time.time, aoa = float.NaN, low = float.MaxValue, high = float.MinValue;
             if (watch) StartWatch();
             else Time.timeScale = 3f;
