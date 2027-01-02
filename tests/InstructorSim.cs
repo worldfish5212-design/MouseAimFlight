@@ -239,13 +239,13 @@ internal static class InstructorSim
         res.Add(Run("fine 2 right 1 up", fbw, level, t => Dir(2f, 1f), 10f, prm, 3000f));
         res.Add(Run("inverted, aim ahead", fbw, Quaternion.Euler(0f, 0f, 180f), t => Dir(0f, 0f), 10f, prm, 3000f));
         res.Add(Run("track 15 deg/s right", fbw, level, t => Dir(15f * t, 0f), 20f, prm, 3000f));
-        // Ground guard. An aim on the ground nearby is meant (ground attack, a drone flown into its target): the
-        // guard stands aside. Otherwise it keeps the aircraft above GroundClearance (5 m).
-        InstructorParams guardAlways = Clone(prm);
-        guardAlways.GroundAimYieldDistance = 0f;
-        res.Add(Run("dive at a ground target from 900 m", fbw, Quaternion.Euler(30f, 0f, 0f), t => Dir(0f, -45f), 20f, prm, 900f));
-        res.Add(Run("dive at ground, guard always on", fbw, Quaternion.Euler(30f, 0f, 0f), t => Dir(0f, -45f), 20f, guardAlways, 900f));
-        res.Add(Run("level, aim 20 down at 250 m, guard always", fbw, level, t => Dir(0f, -20f), 20f, guardAlways, 250f));
+        // Ground guard. It keeps the aircraft above GroundClearance (5 m), wherever the aim is. To attack in a dive or to fly a
+        // drone into its target the player switches it off (GroundAvoidanceKey).
+        InstructorParams guardOff = Clone(prm);
+        guardOff.GroundAvoidance = false;
+        res.Add(Run("dive at the ground from 900 m, guard off", fbw, Quaternion.Euler(30f, 0f, 0f), t => Dir(0f, -45f), 20f, guardOff, 900f));
+        res.Add(Run("dive at the ground from 900 m", fbw, Quaternion.Euler(30f, 0f, 0f), t => Dir(0f, -45f), 20f, prm, 900f));
+        res.Add(Run("level, aim 20 down at 250 m", fbw, level, t => Dir(0f, -20f), 20f, prm, 250f));
         res.Add(Run("level at 60 m, aim level", fbw, level, t => Dir(0f, 0f), 30f, prm, 60f));
         res.Add(Run("level at 8 m, aim level", fbw, level, t => Dir(0f, 0f), 30f, prm, 8f));
         res.Add(Run("at 40 m, 1 deg down, level at 4 s", fbw, level, t => Dir(0f, t < 4f ? -1f : 0f), 30f, prm, 40f));
@@ -304,10 +304,10 @@ internal static class InstructorSim
         Expect(by["fine 2 right 1 up"].T3 >= 0f && by["fine 2 right 1 up"].MaxBank < 20f, "fine aim without a big bank");
         Expect(Mathf.Abs(by["inverted, aim ahead"].FinalBank) < 10f, "inverted start rolls upright");
         Expect(by["track 15 deg/s right"].LateOffMean < 12f, "tracks a 15 deg/s aim (lag " + by["track 15 deg/s right"].LateOffMean.ToString("0.0") + " deg)");
-        Expect(by["dive at a ground target from 900 m"].MinAlt < 2f && by["dive at a ground target from 900 m"].MaxUrgency < 0.01f,
-            "an aim on the ground is flown into, no pull-up (drone / attack; min alt " + by["dive at a ground target from 900 m"].MinAlt.ToString("0") + " m)");
-        Expect(by["dive at ground, guard always on"].MinAlt > 3f, "with GroundAimYieldDistance 0 the guard pulls out of the dive (min alt " + by["dive at ground, guard always on"].MinAlt.ToString("0") + " m)");
-        Expect(by["level, aim 20 down at 250 m, guard always"].MinAlt > 3f, "... and stops a low-level dive (min alt " + by["level, aim 20 down at 250 m, guard always"].MinAlt.ToString("0") + " m)");
+        Expect(by["dive at the ground from 900 m, guard off"].MinAlt < 2f && by["dive at the ground from 900 m, guard off"].MaxUrgency < 0.01f,
+            "with the guard off an aim on the ground is flown into, no pull-up (drone / attack; min alt " + by["dive at the ground from 900 m, guard off"].MinAlt.ToString("0") + " m)");
+        Expect(by["dive at the ground from 900 m"].MinAlt > 3f, "with the guard on the aircraft is pulled out of the same dive (min alt " + by["dive at the ground from 900 m"].MinAlt.ToString("0") + " m)");
+        Expect(by["level, aim 20 down at 250 m"].MinAlt > 3f, "... and a low-level dive is stopped (min alt " + by["level, aim 20 down at 250 m"].MinAlt.ToString("0") + " m)");
         Expect(by["level at 60 m, aim level"].MinAlt > 3f, "level flight at 60 m does not sink into the ground (min alt " + by["level at 60 m, aim level"].MinAlt.ToString("0") + " m)");
         Expect(by["level at 8 m, aim level"].MinAlt > 3f, "level flight at 8 m holds (min alt " + by["level at 8 m, aim level"].MinAlt.ToString("0.0") + " m)");
         Expect(by["at 40 m, 1 deg down, level at 4 s"].MinAlt > 3f && by["at 40 m, 1 deg down, level at 4 s"].MinAlt < 15f,
@@ -334,7 +334,9 @@ internal static class InstructorSim
         LevelHoldTests.Run(prm, Expect);
         PitchSwingTests.Run(prm, Expect);
         QuickRollTests.Run(prm, Expect);
+        HardTurnTests.Run(prm, Expect);
         BankLimitTests.Run(prm, Expect);
+        GroundGuardTests.Run(prm, Expect);
         LangTests.Run(Expect);
 
         Console.WriteLine();

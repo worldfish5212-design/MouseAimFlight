@@ -25,8 +25,8 @@
 //     loop saw back and forth on the ground)
 //   - angle-of-attack limiting (the aircraft's own fly-by-wire limit, held by allowing the pitch rate the flight
 //     path turns at plus a little per degree of margin), blackout protection (a pull cap that follows the g limit
-//     the game's blood-pressure model allows), and a ground-collision guard that raises the effective aim - except
-//     when the aim itself is on the ground nearby (attacks, drones)
+//     the game's blood-pressure model allows), and a ground-collision guard that raises the effective aim (the player
+//     switches it off to attack in a dive or to fly a drone into its target)
 //   - the lift kept where it is while the aircraft is loaded (the flight path lags the nose by the angle of attack:
 //     unload first, then roll), small errors below the nose left to the pitch channel unless the aircraft is
 //     already rolled past the vertical, and the bank held while the player pulls or pushes himself
@@ -103,6 +103,7 @@ namespace MouseAimFlight
         internal bool Legacy133 = false;
         internal bool Legacy134 = false;
         internal bool Legacy152 = false;
+        internal bool Legacy154 = false;        // the ground guard up to 1.5.4, which threw the aircraft up and down above the height to be kept, and hard turns without regard to sideslip
         internal bool LateBankLimit = false;    // the bank limit of 1.5.3 (which left the pitch angle out): for the height right now, and none within a few metres of the ground
         internal bool Before153 { get { return Legacy152 || Legacy134 || Legacy133 || Legacy132 || Legacy131 || Legacy110; } }
         // Fixed parts of the 1.4.0 law, here so the offline experiments can vary them (not in the config):
@@ -110,18 +111,23 @@ namespace MouseAimFlight
         internal float LoadedPush = 0.4f;       // share of MaxPush left while the aircraft still carries a high angle of attack
         internal float GGovernorI = 2f;         // 1/s: blackout pull cap, integral gain on the relative g excess
         internal float GGovernorP = 1f;         // ... and proportional gain
+        // ... and of the 1.5.5 law (see LiftDemand and the rudder):
+        internal float SlipGain = 3f;           // in a hard turn sideslip counts like the angle of attack, so many times
+        internal float SlipKeep = 4f;           // s: after this time a sideslip that stays counts no more (in every steady turn the nose is a little ahead of the flight path; counted, that cost 5 to 12 m/s of height)
+        internal float RollAroundPath = 1f;     // share of the yaw rate that takes the nose round the flight path in a roll
+        internal float SlipFast = 1f, SlipTooFast = 2f; // dynamic pressure / the one at corner speed: from the first on both do less, from the second on nothing
         public float AoALimit = 0f;             // deg, 0 = off (Nuclear Option's fly-by-wire limits AoA itself)
         public float AoAHoldGain = 2.5f;        // 1/s: pitch rate (deg/s) allowed per degree of angle of attack left below the limit
         public float PitchRateSlew = 1.2f;      // rad/s^2: how fast the pitch-rate demand may change (0 = no limit)
         public float PitchBrake = 0.055f;       // s per rad/s^2: how far ahead the pitch rate is looked at, the further the faster it changes (0 = off)
         public bool ManualPitchHoldsBank = true; // while the player pulls or pushes himself, the bank is kept once the nose is near or past the aim
-        public bool GroundAvoidance = true;
+        public bool GroundAvoidance = true;     // the guard; off: nothing keeps the aircraft from flying into the ground
         public float GroundClearance = 5f;      // m of radar altitude the guard keeps free
         public float GroundPullG = 4f;          // g assumed for the pull-out arc
         public float GroundReactionTime = 1f;   // s to roll upright and build up pitch rate before the arc starts
         public float GroundMargin = 1.5f;       // safety factor on the pull-out altitude
         public float GroundPullUpDeg = 8f;      // climb asked for when below the clearance height
-        public float GroundAimYieldDistance = 3000f; // m: an aim on the ground closer than this is meant (attack, drone): no guard
+        internal float GroundAimYieldDistance = 3000f; // Legacy154 only, m: an aim on the ground closer than this was taken for an attack and the guard stood aside
     }
 
     /// <summary>Physics state of the aircraft, all in world space.</summary>
@@ -174,7 +180,6 @@ namespace MouseAimFlight
         public float PitchGainScale, RollGainScale;
         public float RollRateCmd;   // deg/s of roll rate asked (+ = right)
         public bool PushMode;
-        public bool GroundYield;    // the aim is on the ground nearby: the ground guard stands aside
         public float PullLimit;     // 0..1 cap on the pull from the blackout protection (1 = none)
         public float PitchCap;      // cap on the pull from the angle-of-attack limit (1 = none, below 0 = unloading)
         public float RollHold;      // 1 = the roll follows the aim, 0 = the bank is held (the player flies the pitch himself)
@@ -229,8 +234,27 @@ namespace MouseAimFlight
         private bool hasGround;                 // the ground under the aircraft, see Sinking
         private float groundAlt, climbed, groundAge; // m: the last height above it, and what the aircraft has climbed since then; s: how long ago that was
         private float groundRise;               // m/s at which it comes up along the way (below 0: it falls away), low-passed
+        private float groundLong;               // ... and the same over a longer time
         private float lastRise, riseBefore;     // ... as measured the last time and the time before
-        private const float GroundRiseTime = 0.5f; // s
+        private const float GroundRiseTime = 0.5f, GroundLongTime = 2.5f; // s
+        private float noseLead;                 // deg the nose stands above the flight path where the wings carry 1 g, see NoseLead
+        private bool hasNoseLead;
+        private float alphaCarried, alphaPerG;  // deg of angle of attack, low-passed like liftCarried, and how many of them each g takes
+        private const float NoseLeadTime = 1f;  // s: low-pass
+        private const float SettleTime = 3f;    // s in which the height above GroundClearance may be used up, close to it: quicker, and the aircraft goes through
+        private const float SettleRoom = 15f;   // m above it where twice the rate is allowed
+        private const float SettleFalls = 3f;   // m above it from where on the aircraft may sink along with ground that falls away
+        private const float SlopeMost = 3f;     // deg: below it the aircraft climbs along with ground that rises no more than that (less and less up to twice that),
+        private const float SlopeDepth = 1f;    // m below it in full
+        private const float SlopeQuiet = 0.2f;  // m/s by which the radar altitude may be out
+        private const float PathGain = 2f, PathGainHigh = 1f;   // deg the nose goes up per degree the flight path is too low: at GroundClearance, and PathGainRoom above it
+        private const float PathGainRoom = 10f; // m
+        private const float PathLeadMost = 15f; // deg the nose goes above the flight path wanted at most
+        private const float PathGainLift = 1.2f; // g to spare at the angle-of-attack limit: with less than that the nose goes up by less
+        private const float PullShare = 0.8f;   // of the g full stick asks for, and of the g at the angle-of-attack limit: no more is counted on for a pull-out
+        private const float RollUpBank = 45f;   // deg of bank from which the time it takes to level the wings counts for a pull-out as well
+        private const float RollUpFall = 1.5f;  // times that time: for so long the flight path goes on bending down as it does now
+        private const float LateFrom = 3f, LateFull = 9f; // deg the flight path is too low: there the aircraft begins to pull up first and turn later
         private Vector3 lastVelocity;           // m/s
         private float climbGrowth;              // m/s^2 at which the climb rate goes up, low-passed
         private float liftCarried;              // g, low-passed
@@ -249,6 +273,12 @@ namespace MouseAimFlight
         private const float AoAMargin = 1f;     // deg kept below the aircraft's own alpha limit
         private const float AoALead = 0.3f;     // s the angle of attack is judged ahead where the stick is not a rate demand
         private const float PathLagMaxAoA = 15f; // deg of angle of attack (beyond what 1 g needs) that count toward keeping the lift where it is
+        private float slipAhead;                // rad, + = the flight path to the right of where the nose will be, without the sideslip that stays; 0 where it does not count
+        private float slipKept;                 // rad: that one
+        private bool hasSlip;
+        private const float SlipFrom = 2f, SlipFull = 8f; // deg of angle of attack beyond what 1 g needs: there the sideslip begins to count, and counts in full
+        private const float SlipMost = 0.35f;   // rad: no more of it counts
+        private const float FollowFrom = 5f, FollowFull = 20f; // deg/s: from the first on the rudder begins to follow the roll, from the second on it does in full
 
         public void Reset()
         {
@@ -273,6 +303,8 @@ namespace MouseAimFlight
             prevRollErrAbs = 0f;
             sliceMode = false;
             hasGround = false;
+            hasNoseLead = false;
+            hasSlip = false;
         }
 
         public InstructorOutput Step(AircraftState s, Vector3 desired, InstructorParams p, float dt)
@@ -339,14 +371,16 @@ namespace MouseAimFlight
             }
 
             float urgency = 0f;
-            bool yield = false;
-            if (p.GroundAvoidance && !s.OnGround && !s.GearDown) aim = AvoidTerrain(aim, rawAim, s, p, out urgency, out yield);
+            Descent down = Sinking(s, rawAim, dt);
+            NoseLead(s, dt);
+            if (p.GroundAvoidance && !s.OnGround && !s.GearDown)
+                aim = p.Legacy154 ? AvoidTerrain154(aim, rawAim, s, p, out urgency) : AvoidTerrain(aim, s, p, ref down, out urgency);
             o.GroundUrgency = urgency;
-            o.GroundYield = yield;
             o.EffectiveAim = aim;
 
             bool fix132 = !p.Legacy110 && !p.Legacy131 && !p.Legacy132;
             bool law140 = fix132 && !p.Legacy133 && !p.Legacy134;
+            bool law155 = law140 && !p.Before153 && !p.Legacy154;
 
             // 401-410: predicted orientation after LeadTime.
             Quaternion q = s.Rotation;
@@ -371,6 +405,17 @@ namespace MouseAimFlight
             Vector3 vb = Quaternion.Inverse(s.Rotation) * s.Velocity;
             float aoa = vb.sqrMagnitude > 1f ? Mathf.Atan2(-vb.y, vb.z) * Mathf.Rad2Deg : 0f;
             o.AoA = aoa;
+            // Sideslip in a hard turn, see LiftDemand and the rudder. (Not for an aircraft that hovers, and faster than it turns best there is no trouble with it.)
+            float flying = law155 ? SmoothStep(30f, 60f, vb.magnitude) * (1f - SmoothStep(p.SlipFast, p.SlipTooFast, s.QRatio)) : 0f;
+            slipAhead = 0f;
+            if (flying > 0f)
+            {
+                Vector3 vAhead = inv * s.Velocity;
+                float slip = Mathf.Atan2(vAhead.x, Mathf.Max(vAhead.z, 1f));
+                slipKept = hasSlip ? Mathf.Lerp(slipKept, slip, 1f - Mathf.Exp(-dt / Mathf.Max(p.SlipKeep, 0.01f))) : slip;
+                slipAhead = flying * Mathf.Clamp(slip - slipKept, -SlipMost, SlipMost);
+            }
+            hasSlip = flying > 0f;
 
             // Where the target sits around the nose: unit vector in the body x-y plane (0,1) = straight above.
             Vector2 side = new Vector2(d.x, d.y);
@@ -461,7 +506,6 @@ namespace MouseAimFlight
             }
             o.RollHold = hold;
             float roll, held = 0f;                  // held: rad by which the bank limit falls short of the bank the aim needs
-            Descent down = Sinking(s, rawAim, dt);
             if (p.Legacy110)
                 roll = (p.SpeedScheduling && s.QRatio > 0f ? 1f / Mathf.Sqrt(Mathf.Max(qr, 1f)) : 1f) * (2.5f * rollErr + 0.08f * rate.z);
             else
@@ -602,6 +646,11 @@ namespace MouseAimFlight
                 float yawErrMax = p.RudderMaxError * Mathf.Deg2Rad;
                 if (yawErrMax > 0f && !p.Legacy110) yawErr = Mathf.Clamp(yawErr, -yawErrMax, yawErrMax);
                 yaw = p.YawGain * yawErr * Mathf.Lerp(1f, p.RudderLargeAngleFactor, bankW) - p.YawDamping * rate.y;
+                // In a roll about the nose the angle of attack turns into sideslip. With that counted (LiftDemand) the roll would wait for
+                // it to go; so the rudder takes the nose round the flight path instead, as well as it can. Not with the aim close by,
+                // where it points the nose and nothing else, and not for a slow change of bank, which needs no help.
+                if (law155 && s.FlyByWire && s.FbwActive)
+                    yaw += Mathf.Clamp(p.RollAroundPath * -rate.z * Mathf.Tan(Mathf.Clamp(aoa, 0f, 40f) * Mathf.Deg2Rad), -0.5f, 0.5f) * SmoothStep(FollowFrom, FollowFull, Mathf.Abs(rate.z) * Mathf.Rad2Deg) * SmoothStep(3f, 8f, aoa) * bankW * flying;
                 groundYaw = 0f;
             }
 
@@ -771,6 +820,21 @@ namespace MouseAimFlight
                     Vector2 aLag = liftDir * (p.TurnGain * speedK * lag * Mathf.Deg2Rad / lm);
                     aB += aLag;
                     aOwn += aLag;                                 // ... and the lift already being pulled
+                }
+                // To the side it lags by the sideslip. With a steep bank that takes the nose up and down, and the aim seemed to lie
+                // higher or lower: a KR-67 turning as hard as it could at 500 to 700 km/h rolled after it, late, with a quarter of its
+                // ailerons left at 26 deg of angle of attack, and at such an angle rolling makes sideslip. It went from 50 to 110 deg
+                // of bank and back every 4 to 5 s, the nose up and down by 50 deg, for as long as the turn lasted. Counted once, the
+                // swinging of the nose means nothing to the bank any more, and dies out slowly. Counted more than once, the roll works
+                // against the sideslip: the rudders of a KR-67 are too weak for that.
+                Vector3 rightNow = inv * (s.Rotation * Vector3.right);
+                Vector2 sideDir = new Vector2(rightNow.x, rightNow.y);
+                float sm = sideDir.magnitude;
+                if (slipAhead != 0f && sm > 1e-3f)
+                {
+                    Vector2 aSlip = sideDir * (-p.TurnGain * speedK * p.SlipGain * slipAhead * SmoothStep(SlipFrom, SlipFull, lag) / sm);
+                    aB += aSlip;
+                    aOwn += aSlip;
                 }
             }
             if (aB.sqrMagnitude > aMax * aMax) aB = aB * (aMax / aB.magnitude);
@@ -1049,7 +1113,7 @@ namespace MouseAimFlight
             public float Lift;      // g the wings can be counted on to carry (1 in level flight), at most 2
             public float Pull;      // g they do carry, or will
             public float Held;      // g they have carried over the last seconds
-            public float Wanted;    // m/s at which the player's own aim goes down
+            public float Wanted;    // m/s at which the player's own aim goes down, as far as the ground guard lets it
             public float Off;       // deg from the nose to that aim
         }
 
@@ -1064,7 +1128,7 @@ namespace MouseAimFlight
             {
                 hasGround = true;
                 groundAlt = s.RadarAltitude;
-                climbed = groundAge = groundRise = lastRise = riseBefore = climbGrowth = 0f;
+                climbed = groundAge = groundRise = groundLong = lastRise = riseBefore = climbGrowth = 0f;
                 lastVelocity = s.Velocity;
                 liftCarried = 1f;
                 liftHoped = 2f;
@@ -1091,7 +1155,11 @@ namespace MouseAimFlight
                 float slope = Mathf.Max(Mathf.Min(rise, lastRise), Mathf.Min(Mathf.Max(rise, lastRise), riseBefore));
                 riseBefore = lastRise;
                 lastRise = rise;
-                if (Mathf.Abs(slope) < 0.85f * s.Velocity.magnitude) groundRise = Mathf.Lerp(groundRise, slope, 1f - Mathf.Exp(-groundAge / GroundRiseTime));
+                if (Mathf.Abs(slope) < 0.85f * s.Velocity.magnitude)
+                {
+                    groundRise = Mathf.Lerp(groundRise, slope, 1f - Mathf.Exp(-groundAge / GroundRiseTime));
+                    groundLong = Mathf.Lerp(groundLong, slope, 1f - Mathf.Exp(-groundAge / GroundLongTime));
+                }
                 groundAlt = s.RadarAltitude;
                 climbed = groundAge = 0f;
             }
@@ -1212,24 +1280,136 @@ namespace MouseAimFlight
         }
 
         /// <summary>
-        /// Ground-collision guard. Works out the steepest dive from which a pull-out still fits into the radar
-        /// altitude (pull-out arc at GroundPullG plus the sink during GroundReactionTime, times GroundMargin, above
-        /// GroundClearance) and raises the aim so the flight path - not just the nose - stays above that dive.
-        /// Below the clearance height it asks for a climb of up to GroundPullUpDeg.
-        /// It only guards against sinking the player did not ask for: when the aim itself lies on the ground closer
-        /// than GroundAimYieldDistance (a target being attacked, a drone flown into its target) it stands aside,
-        /// as the War Thunder instructor would fly into the aim point too.
+        /// How far the nose has to stand above the flight path for the wings to carry 1 g: what it takes to hold a path. Measured, and
+        /// what a pull or a push has on top is taken out of it, or the aim that is to hold the path would run after the nose.
         /// </summary>
-        private static Vector3 AvoidTerrain(Vector3 aim, Vector3 rawAim, AircraftState s, InstructorParams p, out float urgency, out bool yield)
+        private void NoseLead(AircraftState s, float dt)
+        {
+            if (s.Velocity.magnitude < 20f || s.OnGround)
+            {
+                hasNoseLead = false;
+                return;
+            }
+            float carried = Mathf.Clamp(1f + climbGrowth / 9.81f, 0.4f, 3f);
+            float now = Mathf.Clamp((Elevation(s.Rotation * Vector3.forward) - Elevation(s.Velocity)) / carried, -5f, PathLeadMost);
+            float time = NoseLeadTime * (1f + 3f * SmoothStep(0.2f, 0.8f, Mathf.Abs(carried - 1f)));
+            Vector3 v = Quaternion.Inverse(s.Rotation) * s.Velocity;
+            float alpha = Mathf.Atan2(-v.y, v.z) * Mathf.Rad2Deg;
+            if (!hasNoseLead)
+            {
+                noseLead = now;
+                alphaCarried = alphaPerG = alpha;
+                hasNoseLead = true;
+                return;
+            }
+            noseLead = Mathf.Lerp(noseLead, now, 1f - Mathf.Exp(-dt / time));
+            alphaCarried = Mathf.Lerp(alphaCarried, alpha, 1f - Mathf.Exp(-dt / 0.3f));
+            if (liftCarried > 0.7f) alphaPerG = Mathf.Lerp(alphaPerG, alphaCarried / liftCarried, 1f - Mathf.Exp(-dt / NoseLeadTime));
+        }
+
+        /// <summary>Degrees above the horizon.</summary>
+        private static float Elevation(Vector3 v)
+        {
+            return Mathf.Asin(Mathf.Clamp(v.y / Mathf.Max(v.magnitude, 1e-3f), -1f, 1f)) * Mathf.Rad2Deg;
+        }
+
+        /// <summary>The same heading, that many degrees above the horizon.</summary>
+        private static Vector3 AtElevation(Vector3 aim, float elevation, AircraftState s)
+        {
+            Vector3 flat = new Vector3(aim.x, 0f, aim.z);
+            if (flat.sqrMagnitude < 1e-6f) flat = new Vector3(s.Velocity.x, 0f, s.Velocity.z);
+            if (flat.sqrMagnitude < 1e-6f)
+            {
+                flat = s.Rotation * Vector3.forward;
+                flat.y = 0f;
+            }
+            if (flat.sqrMagnitude < 1e-6f) flat = Vector3.forward;
+            flat.Normalize();
+            float e = Mathf.Clamp(elevation, -89f, 89f) * Mathf.Deg2Rad;
+            return (flat * Mathf.Cos(e) + Vector3.up * Mathf.Sin(e)).normalized;
+        }
+
+        /// <summary>
+        /// Ground-collision guard: the fastest the aircraft may sink with the height that is left above GroundClearance, and the aim
+        /// is raised until the flight path - not just the nose - keeps to it. High up that is the steepest dive from which a pull-out
+        /// still fits (the arc at GroundPullG, or at what the aircraft can do, plus the sink during GroundReactionTime, times
+        /// GroundMargin). Close to GroundClearance it is the height left over SettleTime, so that the aircraft comes down to it ever
+        /// slower and stays there, and below it the same rule takes it back up at the same gentle rate: with the aim left alone it
+        /// flies on at that height. (Up to 1.5.4 it was let down as fast as the pull-out allowed, went through, and was thrown up
+        /// again with up to GroundPullUpDeg, over and over, like a dolphin.)
+        /// It looks straight down, not ahead. Ground that rises gently is followed, and only from below GroundClearance: with the aim left
+        /// on the horizon a beach of 1 deg is flown up, where the height left over SettleTime alone ended in the ground after 400 m. A
+        /// hillside is not: it takes the pilot to get over that, and to take the side of a ship, a cliff or a roof for a slope and fly
+        /// it up at 7 g is worse than to leave the hill ahead to him.
+        /// It does not ask what the aim is meant for. Up to 1.5.4 an aim on the ground within 3 km was taken for an attack, and nothing was
+        /// done. From 5 m that is every aim 0.1 deg below the horizon, and from higher up no angle tells the player who attacks from the
+        /// one who only wants to go down a little. He tells it himself, with GroundAvoidanceKey.
+        /// </summary>
+        private Vector3 AvoidTerrain(Vector3 aim, AircraftState s, InstructorParams p, ref Descent down, out float urgency)
         {
             urgency = 0f;
-            yield = false;
-            if (p.GroundAimYieldDistance > 0f && rawAim.y < -1e-3f &&
-                Mathf.Max(s.RadarAltitude, 0f) / -rawAim.y < p.GroundAimYieldDistance)
+            float speed = s.Velocity.magnitude;
+            if (speed < 20f) return aim;
+            // (the game measures the radar altitude ten times a second only)
+            float reaction = Mathf.Max(0f, p.GroundReactionTime), margin = Mathf.Max(1f, p.GroundMargin);
+            float last = Mathf.Max(lastRise, riseBefore), falls = Mathf.Min(0f, Mathf.Min(groundRise, last));     // m/s at which the ground falls away along the way
+            float lasting = Mathf.Min(0f, Mathf.Max(Mathf.Max(groundLong, groundRise), last));      // ... and at which it has done so for a while: down a hillside, not in a hollow
+            // ... and at which it comes up, in two measurements running: a single step is the side of a ship or of a house
+            float rises = Mathf.Max(0f, Mathf.Min(lastRise, riseBefore) - SlopeQuiet);
+            rises = Mathf.Min(rises, speed * Mathf.Sin(SlopeMost * Mathf.Deg2Rad)) * (1f - SmoothStep(SlopeMost, 2f * SlopeMost, Mathf.Asin(Mathf.Clamp01(rises / speed)) * Mathf.Rad2Deg));
+            float room = s.RadarAltitude + climbed - (falls + rises) * groundAge - p.GroundClearance;
+            float sink = room / Mathf.Max(SettleTime, reaction * margin), rolls = 0f;
+            if (room > 0f)
             {
-                yield = true;
-                return aim;
+                float pull = p.GroundPullG;
+                if (s.PitchRatePerStick > 0.02f) pull = Mathf.Min(pull, PullShare * s.PitchRatePerStick * speed / 9.81f);
+                if (p.AoALimit > 0f && alphaPerG > 1f) pull = Mathf.Min(pull, PullShare * p.AoALimit / alphaPerG);
+                rolls = Mathf.Max(0f, Mathf.Abs(BankAngle(s.Rotation)) - RollUpBank * Mathf.Deg2Rad) / RollQuick(s);
+                reaction += rolls;
+                float dive = SafeDive(room / margin, speed, speed * speed / (9.81f * (Mathf.Max(1.3f, pull) - 1f)), reaction);
+                if (dive > 89f) return aim;
+                sink = Mathf.Min(sink * (1f + room / SettleRoom), speed * Mathf.Sin(dive * Mathf.Deg2Rad));
+                sink -= Mathf.Lerp(lasting, falls, room / SettleFalls);
             }
+            else sink -= lasting + rises * Mathf.Clamp01(-room / SlopeDepth);
+            down.Wanted = Mathf.Min(down.Wanted, Mathf.Max(0f, sink));
+            float path = Mathf.Min(Mathf.Asin(Mathf.Clamp(-sink / speed, -1f, 1f)) * Mathf.Rad2Deg, p.GroundPullUpDeg);
+            // The nose flies above the flight path by about the angle of attack, and goes further up as long as the path is too low.
+            float gain = Mathf.Lerp(PathGain, PathGainHigh, room / PathGainRoom);
+            // (a SFB-81 at 90 m/s has 0.7 g to spare and a slow nose: it swung up and down by 9 deg, and into the ground)
+            if (p.AoALimit > 0f && alphaPerG > 1f) gain *= Mathf.Clamp((p.AoALimit / alphaPerG - 1f) / PathGainLift, 0.25f, 1f);
+            float falling = Mathf.Min(0f, climbGrowth) * RollUpFall * rolls * SmoothStep(0.05f, 0.15f, -s.Velocity.y / speed);     // (in a turn that is held low the bank limit sees to that)
+            float deep = path - Mathf.Asin(Mathf.Clamp((s.Velocity.y + falling) / speed, -1f, 1f)) * Mathf.Rad2Deg, least = path + Mathf.Min(noseLead + gain * deep, PathLeadMost), now = Elevation(aim);
+            float late = SmoothStep(LateFrom, LateFull, deep);
+            if (now >= least && late <= 0f) return aim;
+            urgency = Mathf.Max(Mathf.Clamp01((least - now) / 15f), late);
+            if (late > 0f)
+            {
+                // Far too steep by now: up first, and on with the turn afterwards. (Where the aircraft dives straight down, up is where its lift points.)
+                Vector3 ahead = s.Velocity / speed + 0.5f * SmoothStep(0.85f, 0.98f, -s.Velocity.y / speed) * (s.Rotation * Vector3.up);
+                float turn = WrapPi(Mathf.Atan2(ahead.x, ahead.z) - Mathf.Atan2(aim.x, aim.z)) * Mathf.Rad2Deg;
+                aim = Quaternion.AngleAxis(late * turn, Vector3.up) * aim;
+            }
+            aim = AtElevation(aim, Mathf.Max(now, least), s);
+            down.Off = Vector3.Angle(s.Rotation * Vector3.forward, aim);
+            return aim;
+        }
+
+        /// <summary>rad/s with which the aircraft can be counted on to roll.</summary>
+        private static float RollQuick(AircraftState s)
+        {
+            float perStick = s.RollRatePerStick > 0.1f ? s.RollRatePerStick : 3f;
+            if (s.RollRateEff > 0.05f) perStick = Mathf.Min(perStick, s.RollRateEff);
+            if (s.HalfSpan > 0.5f) perStick = Mathf.Min(perStick, (s.RollAuthority > 0f ? 0.15f : 0.1f) * Mathf.Max(s.Velocity.magnitude, 30f) / s.HalfSpan);
+            return Mathf.Max(perStick, 0.2f);
+        }
+
+        /// <summary>The ground guard up to 1.5.4, for the tests.</summary>
+        private static Vector3 AvoidTerrain154(Vector3 aim, Vector3 rawAim, AircraftState s, InstructorParams p, out float urgency)
+        {
+            urgency = 0f;
+            if (p.GroundAimYieldDistance > 0f && rawAim.y < -1e-3f &&
+                Mathf.Max(s.RadarAltitude, 0f) / -rawAim.y < p.GroundAimYieldDistance) return aim;
             float speed = s.Velocity.magnitude;
             if (speed < 20f) return aim;
             float hAvail = s.RadarAltitude - p.GroundClearance;
@@ -1245,25 +1425,11 @@ namespace MouseAimFlight
             }
             if (minPathDeg <= -89f) return aim;
 
-            // The nose flies above the flight path by about the angle of attack: keep that offset.
-            float pathDeg = Mathf.Asin(Mathf.Clamp(s.Velocity.y / speed, -1f, 1f)) * Mathf.Rad2Deg;
-            float noseDeg = Mathf.Asin(Mathf.Clamp((s.Rotation * Vector3.forward).y, -1f, 1f)) * Mathf.Rad2Deg;
-            float minElev = minPathDeg + Mathf.Clamp(noseDeg - pathDeg, 0f, 15f);
-            float aimElev = Mathf.Asin(Mathf.Clamp(aim.y, -1f, 1f)) * Mathf.Rad2Deg;
+            float minElev = minPathDeg + Mathf.Clamp(Elevation(s.Rotation * Vector3.forward) - Elevation(s.Velocity), 0f, 15f);
+            float aimElev = Elevation(aim);
             if (aimElev >= minElev) return aim;
             urgency = Mathf.Clamp01((minElev - aimElev) / 15f);
-
-            Vector3 flat = new Vector3(aim.x, 0f, aim.z);
-            if (flat.sqrMagnitude < 1e-6f) flat = new Vector3(s.Velocity.x, 0f, s.Velocity.z);
-            if (flat.sqrMagnitude < 1e-6f)
-            {
-                flat = s.Rotation * Vector3.forward;
-                flat.y = 0f;
-            }
-            if (flat.sqrMagnitude < 1e-6f) flat = Vector3.forward;
-            flat.Normalize();
-            float e = Mathf.Clamp(minElev, -89f, 89f) * Mathf.Deg2Rad;
-            return (flat * Mathf.Cos(e) + Vector3.up * Mathf.Sin(e)).normalized;
+            return AtElevation(aim, minElev, s);
         }
 
         /// <summary>Steepest dive angle (deg) whose pull-out needs no more than <paramref name="height"/> metres.</summary>
@@ -1332,6 +1498,7 @@ namespace MouseAimFlight
         public float Memory = 8f;
         public float Most = 60f;     // the largest A that is believed
         public float Follow = 0.02f; // share of a new result taken over in each step
+        public float Soon = float.PositiveInfinity;  // the first result may come with so much aileron: its square, summed up over the steps
         // weighted sums for the regressors x1 = q * aileron, x2 = -sqrt(q) * p, x3 = 1 (a small constant roll
         // moment - trim, asymmetric stores - that would otherwise leak into the other two)
         private float s11, s12, s13, s22, s23, s33, s1y, s2y, s3y;
@@ -1357,7 +1524,7 @@ namespace MouseAimFlight
             s11 = l * s11 + x1 * x1; s12 = l * s12 + x1 * x2; s13 = l * s13 + x1;
             s22 = l * s22 + x2 * x2; s23 = l * s23 + x2; s33 = l * s33 + 1f;
             s1y = l * s1y + x1 * y; s2y = l * s2y + x2 * y; s3y = l * s3y + y;
-            if (s11 < 2f || s22 < 0.3f) return;            // not enough aileron / roll-rate activity yet
+            if (s11 < (Valid ? 2f : Mathf.Min(2f, Soon * qr * qr)) || s22 < 0.3f) return;   // not enough aileron / roll-rate activity yet
             // Cramer's rule on the 3x3 normal equations
             float c11 = s22 * s33 - s23 * s23, c12 = s12 * s33 - s23 * s13, c13 = s12 * s23 - s22 * s13;
             float det = s11 * c11 - s12 * c12 + s13 * c13;
@@ -1413,8 +1580,15 @@ namespace MouseAimFlight
         public float Speed;                 // 1/s: how often they could turn from neutral to a stop in a second (0 = unknown, nothing is learned)
         public float Push;                  // rad/s^2, + = right
         internal float WrongA = 1f, WrongB = 1f;    // test hook: what it learns is wrong by these factors
+        // deg of angle of attack: beyond it the outer wings have stalled, and the ailerons with them. An FS-12, FS-20 or KR-67 has a
+        // quarter of its aileron power left there. Learned in hard turns at low speed (4 instead of 20 on a KR-67) that spoiled the next
+        // ones: the bank stayed 5 to 7 deg too steep, and the nose sank 7 to 14 deg below the horizon.
+        private float mostAoA = 16f;
         private float at, before;           // where they are, and were a step ago: -1..1
-        private readonly RollLearner fit = new RollLearner { Most = 200f, Follow = 0.1f };
+        // (Soon: the slower it flies, the less the ailerons do, and the longer it took until anything was known of them. A KR-67 that
+        // had flown straight on until then made its first turn at 500 km/h with the nose 15 to 33 deg below the horizon, 80 m/s down.
+        // Now the first second of the roll into the turn is enough, and what that gives hardly differs from the later results.)
+        private readonly RollLearner fit = new RollLearner { Most = 200f, Follow = 0.1f, Soon = 1.1f };
 
         public bool Valid { get { return Speed > 0f && fit.Valid; } }
         public float A { get { return fit.A * WrongA; } }
@@ -1426,6 +1600,13 @@ namespace MouseAimFlight
             Speed = Push = at = before = 0f;
         }
 
+        /// <summary>Test hook: learns as up to 1.5.4, also from stalled wings, and nothing from the first roll of a slow flight.</summary>
+        internal void AsIn154()
+        {
+            mostAoA = 180f;
+            fit.Soon = float.PositiveInfinity;
+        }
+
         /// <summary>For every physics step, with the command of the last one.</summary>
         public void Turn(float command, float dt)
         {
@@ -1434,10 +1615,11 @@ namespace MouseAimFlight
         }
 
         /// <summary>After Turn, in flight: roll rate a step ago, the acceleration around it, and the rest as for RollLearner.Add.</summary>
+        /// <param name="aoa">deg</param>
         /// <param name="learn">false: nothing to learn power and damping from (a hard pull, rough air)</param>
-        public void Add(float rollRate, float rollAccel, float qr, float dt, bool learn)
+        public void Add(float rollRate, float rollAccel, float qr, float aoa, float dt, bool learn)
         {
-            if (learn && Speed > 0f) fit.Add(before, rollRate, rollAccel, qr, dt);
+            if (learn && Speed > 0f && Mathf.Abs(aoa) <= mostAoA) fit.Add(before, rollRate, rollAccel, qr, dt);
             if (!Valid) return;
             float power = A * qr;
             Push += (rollAccel - (power * before - B * Mathf.Sqrt(qr) * rollRate) - Push) * Mathf.Min(1f, dt / PushTime);

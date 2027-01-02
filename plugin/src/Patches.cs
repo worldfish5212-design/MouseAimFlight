@@ -29,6 +29,14 @@
 //   NightVision.BlockToggle                               the night vision key works while the HUD editor is open.
 //   CombatHUD.DisplayHit                                  transpiler: the classic HUD's gun hit marker and hit
 //       sound, which the game gives in the cockpit view only, also in the mod's third-person view.
+//   HUDMissileState.CalcWeaponRange                       prefix: the classic HUD's missile ranges for where the target is,
+//                                                         its height above all, as on the cockpit HUD, and not for a target
+//                                                         at sea level.
+//   HUDLaserGuidedState.CalcWeaponRange,
+//   PhysicalHUDLaserGuidedState.CalcWeaponRange           prefixes: the range of the laser-guided rockets is right from the
+//                                                         moment the weapon or the view changes, on both HUDs.
+//   CombatHUD.ShowWeaponStation                           transpiler: the gliding bombs get the missiles' display with the
+//                                                         ranges on the classic HUD too, as on the cockpit HUD.
 // The orbit camera (the game's Switch View, L) is not patched.
 using System;
 using System.Collections.Generic;
@@ -371,5 +379,112 @@ namespace MouseAimFlight
             try { return mc != null && mc.HitMarkersInView(); }
             catch (Exception) { return false; }
         }
+    }
+
+    // HUDMissileState.CalcWeaponRange - a missile's greatest range and no-escape range on the classic HUD, once a second, by
+    //     Missile.CalcRange(own speed, own height, height of the target, its distance, its speed, out no-escape range)
+    // The height of the target is that of the field knownPos, which nothing ever fills in on this HUD: every target counted as
+    // being at sea level, and with one high up "MAX", "NEZ", "OUT OF RANGE" and "SHOOT" were not those of the cockpit. The
+    // distance is filled in only later in the frame: after each change of weapon or view the first second was for a target
+    // 0 m away. The cockpit HUD's PhysicalHUDMissileState notes where the farthest target is, and the distances, before it
+    // works out the same formula. Here that is done for the classic HUD, and the rest is the game's own code. (The game itself
+    // never shows the classic HUD in version 0.35; the mod's third-person view does.) The fields are the game's:
+    // lastWeaponRangeCalc is the time of the last calculation, and the method is called in every frame.
+    [HarmonyPatch(typeof(HUDMissileState), "CalcWeaponRange")]
+    internal static class MissileRangePatch
+    {
+        private static void Prefix(List<Unit> ___targetList, Aircraft ___aircraft, float ___lastWeaponRangeCalc,
+                                   ref GlobalPosition ___knownPos, ref float ___maxTargetDist, ref float ___minTargetDist)
+        {
+            if (Time.timeSinceLevelLoad - ___lastWeaponRangeCalc < 1f || ___targetList == null || ___aircraft == null) return;
+            FactionHQ side = ___aircraft.NetworkHQ;
+            if (side == null) return;
+            GlobalPosition own = GlobalPositionExtensions.GlobalPosition(___aircraft);
+            float farthest = 0f, nearest = float.MaxValue;
+            foreach (Unit target in ___targetList)
+            {
+                GlobalPosition at;
+                if (target == null || !side.TryGetKnownPosition(target, out at)) continue;
+                float distance = FastMath.Distance(at, own);
+                if (distance > farthest)
+                {
+                    farthest = distance;
+                    ___knownPos = at;
+                }
+                nearest = Mathf.Min(nearest, distance);
+            }
+            if (farthest <= 0f) return;
+            ___maxTargetDist = farthest;
+            ___minTargetDist = nearest;
+        }
+    }
+
+    // HUDLaserGuidedState.CalcWeaponRange - the same for the laser-guided rockets. This one knows where the target (the first
+    // one) is, but not how far away, before the second calculation, and the number shown then follows by 1 km/s at most: after
+    // each change of weapon or view it stood up to a third too high and took seconds to come down.
+    // PhysicalHUDLaserGuidedState.CalcWeaponRange - the game's cockpit HUD does just the same. It is put right too, or the two
+    // views would show different ranges in those seconds.
+    [HarmonyPatch(typeof(HUDLaserGuidedState), "CalcWeaponRange")]
+    internal static class LaserGuidedRangePatch
+    {
+        private static void Prefix(List<Unit> ___targetList, Aircraft ___aircraft, float ___lastWeaponRangeCalc, ref float ___targetDist)
+        {
+            NoteDistance(___targetList, ___aircraft, ___lastWeaponRangeCalc, ref ___targetDist);
+        }
+
+        internal static void NoteDistance(List<Unit> targets, Aircraft aircraft, float lastCalculation, ref float distance)
+        {
+            if (Time.timeSinceLevelLoad - lastCalculation < 1f || targets == null || targets.Count == 0 || targets[0] == null || aircraft == null) return;
+            FactionHQ side = aircraft.NetworkHQ;
+            GlobalPosition at;
+            if (side != null && side.TryGetKnownPosition(targets[0], out at))
+                distance = FastMath.Distance(at, GlobalPositionExtensions.GlobalPosition(aircraft));
+        }
+    }
+
+    [HarmonyPatch(typeof(NuclearOption.PhysicalHUD.PhysicalHUDLaserGuidedState), "CalcWeaponRange")]
+    internal static class CockpitLaserGuidedRangePatch
+    {
+        private static void Prefix(List<Unit> ___targetList, Aircraft __0, float ___lastWeaponRangeCalc, ref float ___targetDist)
+        {
+            LaserGuidedRangePatch.NoteDistance(___targetList, __0, ___lastWeaponRangeCalc, ref ___targetDist);
+        }
+    }
+
+    // CombatHUD.ShowWeaponStation - the classic HUD chooses the display for a weapon by the marks of its WeaponInfo and does
+    // not know one of them: glideBomb, the gliding bombs (PAB-80LR, PAB-250LR, GBM-500LR) have no other. They got no display at
+    // all, no ranges and no "OUT OF RANGE". The cockpit HUD gives them that of the missiles (PhysicalHUDRoot.
+    // GetReticlePrefabForStation: missile || glideBomb): so the classic HUD's own test, which reads WeaponInfo.missile once,
+    // asks HasMissileDisplay instead.
+    [HarmonyPatch(typeof(CombatHUD), "ShowWeaponStation")]
+    internal static class GlideBombDisplayPatch
+    {
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            List<CodeInstruction> code = new List<CodeInstruction>(instructions);
+            FieldInfo missile = AccessTools.Field(typeof(WeaponInfo), "missile");
+            FieldInfo glideBomb = AccessTools.Field(typeof(WeaponInfo), "glideBomb");
+            MethodInfo test = AccessTools.Method(typeof(GlideBombDisplayPatch), "HasMissileDisplay");
+            int at = -1, found = 0;
+            for (int i = 0; i < code.Count; i++)
+            {
+                if (code[i].opcode != OpCodes.Ldfld || !Equals(code[i].operand, missile)) continue;
+                at = i;
+                found++;
+            }
+            if (missile == null || glideBomb == null || test == null || found != 1)
+            {
+                // a game version with another ShowWeaponStation: left alone
+                if (MouseAimController.Log != null)
+                    MouseAimController.Log.LogWarning("CombatHUD.ShowWeaponStation has changed (missile test found " + found + " times): gliding bombs may have no ranges in the third-person view.");
+                return code;
+            }
+            code[at].opcode = OpCodes.Call;
+            code[at].operand = test;
+            return code;
+        }
+
+        /// <summary>The cockpit HUD's own test for the display with the ranges.</summary>
+        public static bool HasMissileDisplay(WeaponInfo weapon) { return weapon.missile || weapon.glideBomb; }
     }
 }

@@ -317,8 +317,8 @@ internal static class F4ETests
             pilot.After(ref o, manual, r);
             if (name == TraceName && ((int)(t / CalibratedModel.Dt)) % 6 == 0)
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "  t {0,5:0.00} alt {1,6:0.0} | off {2,5:0.0} rollErr {3,6:0.0} | bank {4,6:0.0} p {5,6:0.0} pCmd {6,6:0.0} stick {7,5:0.00} pitch {8,5:0.00} G {9,4:0.0} cap {10:0.00} yield {11} | nose {12,5:0.0} aoa {13,5:0.0} q {14,5:0.0} slip {15,5:0.0} aoaCap {16,5:0.00} hold {17:0.0} | aim right {19,5:0.0} up {20,5:0.0} r {21,5:0.0} yaw {22,5:0.00}{18}",
-                    t, m.Alt, o.OffAngle, o.RollError, Bank(m.Q), m.P * Mathf.Rad2Deg, o.RollRateCmd, o.Roll, o.Pitch, m.G, o.PullLimit, o.GroundYield ? "Y" : "N",
+                    "  t {0,5:0.00} alt {1,6:0.0} | off {2,5:0.0} rollErr {3,6:0.0} | bank {4,6:0.0} p {5,6:0.0} pCmd {6,6:0.0} stick {7,5:0.00} pitch {8,5:0.00} G {9,4:0.0} cap {10:0.00} ground {11:0.00} | nose {12,5:0.0} aoa {13,5:0.0} q {14,5:0.0} slip {15,5:0.0} aoaCap {16,5:0.00} hold {17:0.0} | aim right {19,5:0.0} up {20,5:0.0} r {21,5:0.0} yaw {22,5:0.00}{18}",
+                    t, m.Alt, o.OffAngle, o.RollError, Bank(m.Q), m.P * Mathf.Rad2Deg, o.RollRateCmd, o.Roll, o.Pitch, m.G, o.PullLimit, o.GroundUrgency,
                     Mathf.Asin(Mathf.Clamp((m.Q * Vector3.forward).y, -1f, 1f)) * Mathf.Rad2Deg, AoADeg(m), m.Qr * Mathf.Rad2Deg, SlipDeg(m), o.PitchCap, o.RollHold, o.PushMode ? " P" : "",
                     LevelError(m.Q, aim).x, LevelError(m.Q, aim).y, m.R * Mathf.Rad2Deg, o.Yaw));
             m.Step(o.Pitch, o.Roll, o.Yaw);

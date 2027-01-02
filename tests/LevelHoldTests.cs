@@ -292,10 +292,7 @@ internal static class LevelHoldTests
     /// </summary>
     private static void Ground(Action<bool, string> expect, string name, CalibratedModel m, float height, float seconds, Func<float, float> ground, InstructorParams prm, float clear, float lowest, float highest)
     {
-        float yield = prm.GroundAimYieldDistance;
-        prm.GroundAimYieldDistance = 0f;
         Flight f = Fly(m, 0f, 0f, 1f, 0f, seconds, prm, seconds, 0f, x => 2500f - height + ground(x));
-        prm.GroundAimYieldDistance = yield;
         float end = f.End - 2500f + height;
         expect(f.Clear > clear && end > lowest && end < highest && f.LastClimb < 3f && !f.Blocked, string.Format(CultureInfo.InvariantCulture,
             "{0}: at least {1:0} m clear, {2:0} m above the plain at the end, climb {3:0.0} m/s by then{4}", name, f.Clear, end, f.LastClimb, f.Blocked ? "; it gave up" : ""));

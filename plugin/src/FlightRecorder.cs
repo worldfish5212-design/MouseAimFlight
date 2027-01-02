@@ -21,7 +21,7 @@ namespace MouseAimFlight
             "stockPitch", "stockRoll", "stockYaw", "instrPitch", "instrRoll", "instrYaw", "outPitch", "outRoll", "outYaw",
             "fbwPitch", "fbwRoll", "fbwYaw", "fbwTargetPitchRate", "fbwRemap",
             "rollRateCmd", "rollAuthLearned", "rollRatePerStick", "fbwActive",
-            "rollDampLearned", "rollRateEff", "pilotG", "bloodPressure", "gLimit", "pullLimit", "groundYield", "helo",
+            "rollDampLearned", "rollRateEff", "pilotG", "bloodPressure", "gLimit", "pullLimit", "groundGuard", "helo",
             "slip", "track", "pitchCap", "rollHold", "pitchRatePerStick",
             "aileronPower", "aileronDamping", "rollTrim", "rollPush", "bankLimit"
         };

@@ -67,6 +67,10 @@ namespace MafProbe
                 else if (k == "vortex") vortexCheck = v == "1";
                 else if (k == "outline") outlineCheck = v == "1";
                 else if (k == "low") lowCheck = v == "1";
+                else if (k == "ranges") rangeCheck = v == "1";
+                else if (k == "skim") skim = v;
+                else if (k == "turns") turns = v;
+                else if (k == "guard") guardCheck = v == "1";
                 else if (k == "runway") runwayCheck = v == "1";
                 else if (k == "layout") layoutCheck = v == "1";
                 else if (k == "hold") holdCheck = v == "1";
@@ -149,6 +153,8 @@ namespace MafProbe
             if (fireGuns && aircraft != null) aircraft.weaponManager.FireGuns();
             HoldVortex();
             NoMissiles();
+            HoldTargets();
+            Tow();
             if (aircraft == null || !closeThrottle && (!holdThrottle || throttle < 0f && !keepSpeed)) return;
             float set = !closeThrottle ? throttle : PlayerSettings.throttleUseNegative ? -1f : 0f;
             if (keepSpeed && !closeThrottle && aircraft.CockpitRB() != null)
@@ -1159,7 +1165,7 @@ namespace MafProbe
             Vector3 basePos = cam != null ? cam.transform.position : Vector3.zero;
             GlobalPosition gp = GlobalPositionExtensions.ToGlobalPosition(basePos);
             gp = new GlobalPosition(gp.x, altitude, gp.z);
-            if (roughCheck || lowCheck) gp = new GlobalPosition(-16400f, altitude, -700f);     // Ignus Archipelago: 40 km of open sea to the north
+            if (roughCheck || lowCheck || guardCheck) gp = new GlobalPosition(-16400f, altitude, -700f);     // Ignus Archipelago: 40 km of open sea to the north
             Quaternion rot = Quaternion.identity;
             if (runwayCheck && !FinalApproach(ref gp, ref rot)) { Msg("FAIL: no runway"); yield break; }
             Msg("spawning " + def.unitPrefab.name + " at " + gp + ", " + speed + " m/s");
@@ -1212,6 +1218,18 @@ namespace MafProbe
                 while (o.MoveNext()) yield return o.Current;
                 yield break;
             }
+            if (rangeCheck)
+            {
+                IEnumerator r = RangeScenario(cam);
+                while (r.MoveNext()) yield return r.Current;
+                yield break;
+            }
+            if (guardCheck)
+            {
+                IEnumerator g = GuardScenario(cam);
+                while (g.MoveNext()) yield return g.Current;
+                yield break;
+            }
             if (vortexCheck)
             {
                 IEnumerator v = VortexScenario(cam);
@@ -1224,9 +1242,9 @@ namespace MafProbe
                 while (z.MoveNext()) yield return z.Current;
                 yield break;
             }
-            if ((layoutCheck || holdCheck || hillCheck || swingCheck || rollCheck || scan.Length > 0 || roughCheck || lowCheck || runwayCheck || textCheck || keep.Length > 0) && !ground)
+            if ((layoutCheck || holdCheck || hillCheck || swingCheck || rollCheck || scan.Length > 0 || skim.Length > 0 || turns.Length > 0 || roughCheck || lowCheck || runwayCheck || textCheck || keep.Length > 0) && !ground)
             {
-                IEnumerator l = layoutCheck ? LayoutScenario(cam) : holdCheck ? HoldScenario(cam) : hillCheck ? HillScenario(cam) : swingCheck ? SwingScenario(cam) : rollCheck ? RollScenario(cam) : scan.Length > 0 ? ScanScenario(cam) : roughCheck ? RoughScenario(cam) : lowCheck ? LowScenario(cam) : runwayCheck ? RunwayScenario(cam) : textCheck ? TextsScenario(cam) : KeepScenario(cam);
+                IEnumerator l = layoutCheck ? LayoutScenario(cam) : holdCheck ? HoldScenario(cam) : hillCheck ? HillScenario(cam) : swingCheck ? SwingScenario(cam) : rollCheck ? RollScenario(cam) : scan.Length > 0 ? ScanScenario(cam) : skim.Length > 0 ? SkimScenario(cam) : turns.Length > 0 ? TurnScenario(cam) : roughCheck ? RoughScenario(cam) : lowCheck ? LowScenario(cam) : runwayCheck ? RunwayScenario(cam) : textCheck ? TextsScenario(cam) : KeepScenario(cam);
                 while (l.MoveNext()) yield return l.Current;
                 yield break;
             }

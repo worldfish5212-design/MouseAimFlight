@@ -88,7 +88,7 @@ internal static class QuickRollTests
             InstructorParams prm = PitchSwingTests.Copy(basic, basic.PitchBrake, m.AlphaLimiter);
             prm.Legacy152 = before;
             Instructor ins = new Instructor();
-            RollMemory memory = new RollMemory(m, power, damping);
+            RollMemory memory = new RollMemory(m, prm, power, damping);
             m.OneSided = asInGame ? 0f : 0.3f * (z % 3 - 1);
             for (int i = 0; i < manoeuvres; i++)
             {
@@ -177,7 +177,7 @@ internal static class QuickRollTests
             InstructorParams prm = PitchSwingTests.Copy(basic, basic.PitchBrake, m.AlphaLimiter);
             prm.Legacy152 = before;
             Instructor ins = new Instructor();
-            RollMemory memory = new RollMemory(m);
+            RollMemory memory = new RollMemory(m, prm);
             for (int i = 0; i < 12; i++)
             {
                 float turn = (50f + 100f * (float)random.NextDouble()) * (random.Next(2) == 0 ? 1f : -1f), banked = 4f, climb = 0f;
@@ -300,7 +300,9 @@ internal static class QuickRollTests
 
         // An aircraft slower than its ailerons is flown as before.
         Plane slow = new Plane { Name = "PB-22, slow", Line = "PB-22", Power = 1.1f, Damping = 2.2f, Ailerons = 2f, Speed = 130f };
-        Count then130 = Fly(slow, prm, true, 3, 24, 1f, 1f), now130 = Fly(slow, prm, false, 3, 24, 1f, 1f);
+        InstructorParams roll = InstructorSim.Clone(prm);
+        roll.Legacy154 = true;              // without what 1.5.5 does in hard turns
+        Count then130 = Fly(slow, roll, true, 3, 24, 1f, 1f), now130 = Fly(slow, roll, false, 3, 24, 1f, 1f);
         expect(Math.Abs(then130.There - now130.There) < 0.01 && Math.Abs(then130.Upright - now130.Upright) < 0.01, string.Format(CultureInfo.InvariantCulture, "PB-22 at 130 m/s, rolls more slowly than its ailerons turn: as in 1.5.2 (at the aim after {0:0.00} and {1:0.00} s, wings level after {2:0.00} and {3:0.00} s)", then130.There, now130.There, then130.Upright, now130.Upright));
 
         // What it learns can be wrong for a while: other air, stores dropped, damage. In the game (23 flights, 11 aircraft) the power

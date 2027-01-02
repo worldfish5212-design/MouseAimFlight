@@ -256,7 +256,7 @@ namespace MafProbe
         /// </summary>
         private void NoMissiles()
         {
-            if (!lowCheck || aircraft == null || Time.time < missileLook) return;
+            if (!lowCheck && !rangeCheck && !guardCheck && skim.Length == 0 || aircraft == null || Time.time < missileLook) return;
             missileLook = Time.time + 0.2f;
             foreach (Missile m in UnityEngine.Object.FindObjectsByType<Missile>(FindObjectsSortMode.None))
             {
@@ -325,7 +325,7 @@ namespace MafProbe
             Msg("low turns: the tips are " + Inv(far) + " m to the side, " + Inv(up) + " m up; wheels " + Inv(foot) + " m below the origin; the mod has " + ModTips() + "; any bank from " + free.ToString("0.0", CultureInfo.InvariantCulture) +
                 " m; take-off speed " + (ap != null ? ap.takeoffSpeed.ToString("0") : "?") + " m/s");
             List<string> parts = new List<string> { "turn", "round and round, 25 deg to the side", "approach", "down, 10 deg to the side", "down, 25 deg to the side" };
-            // With the aim kept below the horizon to the end it is the limit alone that ends the descent and holds the turn. The faster it is, the
+            // With the aim kept below the horizon to the end the ground avoidance and the limit end the descent and hold the turn. The faster it is, the
             // more g the wings carry, the more each degree of bank does, and the sooner it has to begin (see HeldQuick and KeptDown in
             // BankLimitTests: with an earlier limit the models rocked at 8 deg down, and flew into the ground from higher up at 9 and 12).
             // At 8 deg down an FS-20 was as steady in the game with that one: those two keep watch, no more. A heavy aircraft (AB-4) loses a third of its speed.
@@ -358,7 +358,7 @@ namespace MafProbe
                     course = Vector3.ProjectOnPlane(axes.forward, Vector3.up).normalized;
                     float round = OpenSea(Quaternion.AngleAxis(120f, Vector3.up) * course) >= OpenSea(Quaternion.AngleAxis(-120f, Vector3.up) * course) ? 120f : -120f;
                     float from = Time.time, start = aircraft.radarAlt, bankMost = 0f, tipLow = float.MaxValue, lowest = float.MaxValue, wheelsLow = float.MaxValue, tipAt = 0f, tipBank = 0f, tipWheels = 0f, slowest = float.MaxValue, there = -1f, end = turning ? 25f : approach || height > 500f || slow ? 60f : 45f;
-                    float aoa = 0f, sank = 1f, lead = float.NaN, steepest = 0f, flattest = 180f, highest = 0f, limited = 0f, below = 0f, turned = float.NaN, late = 0f, limitedLate = 0f, flown = 0f, dive = 0f;
+                    float aoa = 0f, sank = 1f, lead = float.NaN, steepest = 0f, flattest = 180f, highest = 0f, limited = 0f, below = 0f, turned = float.NaN, late = 0f, limitedLate = 0f, guardLate = 0f, flown = 0f, dive = 0f;
                     int swings = 0;         // how often the bank goes back by 5 deg or more, in the last 20 s
                     bool steeper = true;
                     if (round < 0f && !turning) side = -side;
@@ -404,6 +404,7 @@ namespace MafProbe
                             late += Time.deltaTime;
                             flown += aircraft.CockpitRB().linearVelocity.magnitude * Time.deltaTime;
                             if (limiting) limitedLate += Time.deltaTime;
+                            if (Urgency > 0.01f) guardLate += Time.deltaTime;
                             float b = Mathf.Abs(bank);
                             steepest = Mathf.Max(steepest, b);
                             flattest = Mathf.Min(flattest, b);
@@ -439,11 +440,12 @@ namespace MafProbe
                     string told = part + ", t " + from.ToString("0.0", CultureInfo.InvariantCulture) + ", from " + start.ToString("0.0", CultureInfo.InvariantCulture) + " m: a tip came down to " + tipLow.ToString("0.0", CultureInfo.InvariantCulture) + " m (t " +
                         tipAt.ToString("0.0", CultureInfo.InvariantCulture) + ", bank " + tipBank.ToString("0") + ", wheels at " + tipWheels.ToString("0.0", CultureInfo.InvariantCulture) + " m); bank up to " + bankMost.ToString("0") + " deg, wheels down to " +
                         wheelsLow.ToString("0.0", CultureInfo.InvariantCulture) + " m and up to " + highest.ToString("0") + " m, the lowest of all " + lowest.ToString("0.0", CultureInfo.InvariantCulture) + " m (" + lowPart + ")" + (turning ? ", on the aim after " + there.ToString("0.0", CultureInfo.InvariantCulture) + " s" : "") +
-                        (held ? "; in the last 20 s the bank is " + flattest.ToString("0") + " to " + steepest.ToString("0") + " deg and swings back " + swings + " times, at " + (flown / Mathf.Max(late, 0.1f)).ToString("0") + " m/s; down at " + dive.ToString("0") + " deg at most" : "") + "; the limit at work for " + limited.ToString("0.0", CultureInfo.InvariantCulture) + " s" + (held ? ", " + limitedLate.ToString("0.0", CultureInfo.InvariantCulture) + " of them in the last 20" : "") + ", no room for any bank for " + below.ToString("0.0", CultureInfo.InvariantCulture) + " s" +
+                        (held ? "; in the last 20 s the bank is " + flattest.ToString("0") + " to " + steepest.ToString("0") + " deg and swings back " + swings + " times, at " + (flown / Mathf.Max(late, 0.1f)).ToString("0") + " m/s; down at " + dive.ToString("0") + " deg at most" : "") + "; the limit at work for " + limited.ToString("0.0", CultureInfo.InvariantCulture) + " s" + (held ? ", " + limitedLate.ToString("0.0", CultureInfo.InvariantCulture) + " of them in the last 20, the ground avoidance for " + guardLate.ToString("0.0", CultureInfo.InvariantCulture) + " of these" : "") + ", no room for any bank for " + below.ToString("0.0", CultureInfo.InvariantCulture) + " s" +
                         "; at least " + slowest.ToString("0") + " m/s; open sea " + open.ToString("0") + " m" + land + (aircraft == null ? "; the aircraft is gone" : aircraft.disabled ? "; the aircraft is disabled" : "") + "; " + Health();
                     // (the mod's ground avoidance keeps 5 m, and from there an FS-20 has room for nearly any bank. In a turn that goes on to the end only the
-                    // 20 s that are judged count: some aircraft touch the limit on their way into it and climb away.)
-                    bool tells = approach ? below >= 0.5f || limited >= 0.5f && wheelsLow < free + 2f : turning ? limited + below >= (far > 12f ? 1f : free > 5f ? 0.5f : 0.1f) : held && !slow ? limitedLate >= 1f : limited >= 1f || below >= 1f, touched = tipLow <= 0.3f;
+                    // 20 s that are judged count: some aircraft touch the limit on their way into it and climb away. With the aim kept below the horizon
+                    // either of the two may hold them.)
+                    bool tells = approach ? below >= 0.5f || limited >= 0.5f && wheelsLow < free + 2f : turning ? limited + below >= (far > 12f ? 1f : free > 5f ? 0.5f : 0.1f) : held && !slow ? limitedLate >= 1f || kept && guardLate >= 5f : limited >= 1f || below >= 1f, touched = tipLow <= 0.3f;
                     if (tells || touched || !whole) Check(whole && !touched && !(held && !slow && (steepest - flattest > 35f || swings > 6)), told);
                     else if (attempt < attempts) Msg("not low enough to tell, once more: " + told);
                     else Check(false, "NOT LOW ENOUGH TO TELL: " + told);
@@ -480,14 +482,13 @@ namespace MafProbe
         }
 
         /// <summary>
-        /// Down at 40 deg, and then at a point on the water 45 deg to the side of that, with the bank limit and without: does the nose come onto it
-        /// as well with it? (A limit that has every descent end in good time kept the models of fast aircraft 10 to 20 deg off such a target.)
-        /// Where the limit is never at work it cannot be what makes a difference: an AB-4 is 10 to 13 deg off it either way.
+        /// Down at 40 deg, and then at a point on the water 45 deg to the side of that, with the ground avoidance and with it switched off (P). With it
+        /// the aircraft has to pull out by itself, without it the nose has to come onto the target, and nothing may hold the aircraft back. (An AB-4
+        /// is 10 to 13 deg off it 850 m before it, whatever the mod does.)
         /// </summary>
         private IEnumerator DiveAt(float foot, float slope)
         {
-            object keep = Cfg("WingtipClearance").BoxedValue;
-            float[] far = { -1f, -1f }, near = { -1f, -1f }, lowest = { float.MaxValue, float.MaxValue }, fast = new float[2], since = new float[2], bankMost = new float[2], limited = new float[2];
+            float[] far = { -1f, -1f }, near = { -1f, -1f }, lowest = { float.MaxValue, float.MaxValue }, fast = new float[2], since = new float[2], bankMost = new float[2], limited = new float[2], guarded = new float[2];
             for (int i = 0; i < 2 && aircraft != null && !aircraft.disabled; i++)
             {
                 Transform axes = aircraft.cockpit.xform;
@@ -497,7 +498,7 @@ namespace MafProbe
                 IEnumerator w = Level(foot + 1500f, slope, 60f, false, course);
                 while (w.MoveNext()) yield return w.Current;
                 course = Vector3.ProjectOnPlane(axes.forward, Vector3.up).normalized;
-                if (i == 1) Cfg("WingtipClearance").BoxedValue = 0f;
+                SetF("guardOn", i == 0);
                 float began = -1f, from = Time.time;
                 bool up = false;
                 GlobalPosition target = default(GlobalPosition);
@@ -518,10 +519,11 @@ namespace MafProbe
                         Vector3 to = GlobalPositionExtensions.ToLocalPosition(target) - here;
                         float off = Vector3.Angle(axes.forward, to);
                         if (far[i] < 0f && to.magnitude < 1100f) far[i] = off;
-                        if (to.magnitude < 850f) { near[i] = off; up = true; course = Vector3.ProjectOnPlane(axes.forward, Vector3.up).normalized; }
+                        if (to.magnitude < 850f) { near[i] = off; up = true; SetF("guardOn", true); course = Vector3.ProjectOnPlane(axes.forward, Vector3.up).normalized; }
                         aim = to.normalized;
                         bankMost[i] = Mathf.Max(bankMost[i], Mathf.Abs(BankNow()));
                         if (BankLimited()) limited[i] += Time.deltaTime;
+                        if (Urgency > 0.01f) guarded[i] += Time.deltaTime;
                     }
                     if (up) aim = Toward(course, 12f, 0f);
                     SetF("AimDir", aim);
@@ -531,16 +533,16 @@ namespace MafProbe
                     if (up && aircraft.CockpitRB().linearVelocity.y > 5f) break;
                 }
                 Time.timeScale = 1f;
-                Cfg("WingtipClearance").BoxedValue = keep;
+                SetF("guardOn", true);
                 Call("SaveRecording");
                 yield return Wait(1.2f);        // the records are named by the second
             }
             bool whole = aircraft != null && !aircraft.disabled && Health().Contains("detached=0");
             string told = "";
             for (int i = 0; i < 2; i++)
-                told += (i == 0 ? "with the bank limit" : "; without it") + " (t " + since[i].ToString("0.0", CultureInfo.InvariantCulture) + ") at " + fast[i].ToString("0") + " m/s the nose is " + far[i].ToString("0.0", CultureInfo.InvariantCulture) + " deg off it 1100 m before it and " + near[i].ToString("0.0", CultureInfo.InvariantCulture) +
-                        " at 850 m, bank up to " + bankMost[i].ToString("0") + " deg, the limit at work for " + limited[i].ToString("0.0", CultureInfo.InvariantCulture) + " s, the pull-out ends at " + lowest[i].ToString("0") + " m";
-            Check(whole && near[0] >= 0f && near[1] >= 0f && (near[0] < near[1] + 3f || limited[0] < 0.1f), "a dive at a point on the water 45 deg to the side: " + told + (aircraft == null ? "; the aircraft is gone" : aircraft.disabled ? "; the aircraft is disabled" : "") + "; " + Health());
+                told += (i == 0 ? "with the ground avoidance" : "; without it") + " (t " + since[i].ToString("0.0", CultureInfo.InvariantCulture) + ") at " + fast[i].ToString("0") + " m/s the nose is " + far[i].ToString("0.0", CultureInfo.InvariantCulture) + " deg off it 1100 m before it and " + near[i].ToString("0.0", CultureInfo.InvariantCulture) +
+                        " at 850 m, bank up to " + bankMost[i].ToString("0") + " deg, the ground avoidance at work for " + guarded[i].ToString("0.0", CultureInfo.InvariantCulture) + " s, the bank limit for " + limited[i].ToString("0.0", CultureInfo.InvariantCulture) + " s, the lowest at " + lowest[i].ToString("0") + " m";
+            Check(whole && lowest[0] > 3f && guarded[0] > 0f && near[1] >= 0f && near[1] < 15f && guarded[1] + limited[1] == 0f, "a dive at a point on the water 45 deg to the side: " + told + (aircraft == null ? "; the aircraft is gone" : aircraft.disabled ? "; the aircraft is disabled" : "") + "; " + Health());
         }
 
         /// <summary>

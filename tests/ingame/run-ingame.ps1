@@ -9,8 +9,20 @@
 #   -Ground              out of a hangar with the engines off: the view before, during and after the start-up sequence
 #   -Hud                 the HUD checks instead of the flight: weapon display settings, gun reticle, hit marker
 #   -Vortex              rotorcraft: the "VORTEX RING STATE" warning in the F5 view, off and on
+#   -Ranges              the ranges of every missile of the game on the HUD of the F5 view against those on the cockpit's HUD:
+#                        a high target, a ship, two targets at once, and the moment of a change of weapon or view
 #   -Low                 turns low over the sea, from 100 m on (-Altitude): do the wing tips stay clear of it? (-Aircraft, -Speed;
 #                        above 230 m/s with more of them, up to nine minutes)
+#   -Skim <v1|v2|...>    low over the sea at these speeds (m/s) with the aim lying still on the horizon and a hair below it, after a
+#                        dip of the aim, out of a dive and in a turn: does it stay at the height the ground avoidance keeps, or go
+#                        up and down like a dolphin? And level at 8 m by the aim: is it left alone there? With flight records
+#                        ('170/dive|250': at 170 m/s only the parts with that word in their name)
+#                        ('200/beach': from the sea onto land that comes up gently, at three places)
+#   -Guard               the key that switches the ground avoidance off and on (P): what it says, when it stays as it was (another
+#                        aircraft, the layout editor, a helicopter). Then down with the aim left on the water, which has to end at 5 m,
+#                        and at last into a ship with it switched off (-Aircraft, -Speed)
+#   -Turns <v1|v2|...>   round and round at these speeds (m/s), the aim always 6 to 50 deg beside the nose, with a shove from the side:
+#                        does the aircraft lie still in the turn, or sway from side to side? With flight records ('150/25': only 25 deg)
 #   -Runway              down to a runway with the aim over to the right and to the left all the way, three seconds on the
 #                        wheels, and up again into a turn: do the wing tips stay clear of the ground? (-Aircraft, -Speed)
 #   -Outline             the size and shape of every aircraft in the air, to a file
@@ -28,7 +40,7 @@
 #   -Rolls               in a hard turn the aim jumps back to the nose, 24 times: does it roll to and fro? And how soon does it
 #                        get to the bank of the turn? With flight records
 #   -OneSided <kg>       with -Rolls: that much more on the right wing, as if only one of a pair of missiles were left
-#   -AssistOff           with -Swing, -Scan or -Rolls: the game's flight assist is switched off; with -Swing at last on again,
+#   -AssistOff           with -Swing, -Scan, -Rolls, -Skim or -Turns: the game's flight assist is switched off; with -Swing at last on again,
 #                        in a turn
 #   -Heavy               full tanks and the heaviest weapons instead of the aircraft's own loadout
 #   -Light               no weapons and little fuel
@@ -59,8 +71,12 @@ param(
     [switch]$Ground,
     [switch]$Hud,
     [switch]$Vortex,
+    [switch]$Ranges,
     [switch]$Outline,
     [switch]$Low,
+    [string]$Skim = '',
+    [string]$Turns = '',
+    [switch]$Guard,
     [switch]$Runway,
     [switch]$Size,
     [switch]$Layout,
@@ -102,7 +118,7 @@ if ($Replay) {
 }
 if ($Scan -and ($Scan -split '\|').Count -ne 3) { throw '-Scan is "from|to|step", in m/s.' }
 if ($OneSided -and -not $Rolls) { throw '-OneSided needs -Rolls.' }
-if ($AssistOff -and -not ($Swing -or $Scan -or $Rolls)) { throw '-AssistOff needs -Swing, -Scan or -Rolls.' }
+if ($AssistOff -and -not ($Swing -or $Scan -or $Rolls -or $Skim -or $Turns)) { throw '-AssistOff needs -Swing, -Scan, -Rolls, -Skim or -Turns.' }
 if (Get-Process -Name NuclearOption -ErrorAction SilentlyContinue) { throw 'Nuclear Option is already running - close it first.' }
 if (-not (Get-Process -Name steam -ErrorAction SilentlyContinue)) { throw 'Steam is not running.' }
 
@@ -143,7 +159,7 @@ $refs += Get-ChildItem -LiteralPath $managed -Filter 'UnityEngine*.dll' | ForEac
 $probeOut = Join-Path $plug 'MafProbe\MafProbe.dll'
 $cscArgs = @('/nologo', '/noconfig', '/nostdlib+', '/target:library', '/optimize+', '/debug-', '/warn:4', '/nowarn:1701,1702', "/out:$probeOut")
 foreach ($r in $refs) { $cscArgs += "/reference:$r" }
-$cscArgs += (Join-Path $here 'MafProbe.cs'), (Join-Path $here 'MafProbeLayout.cs'), (Join-Path $here 'MafProbeSwing.cs'), (Join-Path $here 'MafProbeTexts.cs'), (Join-Path $here 'MafProbeVortex.cs'), (Join-Path $here 'MafProbeLow.cs'), (Join-Path $here 'MafProbeRunway.cs')
+$cscArgs += (Join-Path $here 'MafProbe.cs'), (Join-Path $here 'MafProbeLayout.cs'), (Join-Path $here 'MafProbeSwing.cs'), (Join-Path $here 'MafProbeTexts.cs'), (Join-Path $here 'MafProbeVortex.cs'), (Join-Path $here 'MafProbeLow.cs'), (Join-Path $here 'MafProbeRunway.cs'), (Join-Path $here 'MafProbeRange.cs'), (Join-Path $here 'MafProbeSkim.cs'), (Join-Path $here 'MafProbeTurn.cs'), (Join-Path $here 'MafProbeBeach.cs'), (Join-Path $here 'MafProbeGuard.cs')
 & $csc @cscArgs
 if ($LASTEXITCODE -ne 0) { throw "csc (probe) failed with exit code $LASTEXITCODE" }
 
@@ -157,7 +173,7 @@ if (-not $RealMouse) {
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $out = Join-Path $here "results\run_$stamp"
 New-Item -ItemType Directory -Force $out | Out-Null
-[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("keepSpeed=" + [int][bool]$KeepSpeed), ("ground=" + [int][bool]$Ground), ("hud=" + [int][bool]$Hud), ("vortex=" + [int][bool]$Vortex), ("outline=" + [int][bool]$Outline), ("low=" + [int][bool]$Low), ("runway=" + [int][bool]$Runway), ("size=" + [int][bool]$Size), ("layout=" + [int][bool]$Layout), ("hold=" + [int][bool]$Hold), ("hills=" + [int][bool]$Hills), ("swing=" + [int][bool]$Swing), ("rolls=" + [int][bool]$Rolls), "replay=$Replay", "scan=$Scan", ("assistOff=" + [int][bool]$AssistOff), ("heavy=" + [int][bool]$Heavy), ("light=" + [int][bool]$Light), ("oneSided=" + $OneSided.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("extra=" + [int][bool]$Extra), ("rough=" + [int][bool]$Rough), ("texts=" + [int][bool]$Texts), "language=$Language", "keep=$Keep", ("realMouse=" + [int][bool]$RealMouse), "front=$front", "screen=$ScreenHeight"))
+[System.IO.File]::WriteAllLines((Join-Path $plug 'MafProbe\RUN_TEST.flag'), [string[]]@($out, "aircraft=$Aircraft", "altitude=$Altitude", "speed=$Speed", "stockSeconds=$StockSeconds", ("throttle=" + $Throttle.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("keepSpeed=" + [int][bool]$KeepSpeed), ("ground=" + [int][bool]$Ground), ("hud=" + [int][bool]$Hud), ("vortex=" + [int][bool]$Vortex), ("ranges=" + [int][bool]$Ranges), ("outline=" + [int][bool]$Outline), ("low=" + [int][bool]$Low), "skim=$Skim", "turns=$Turns", ("guard=" + [int][bool]$Guard), ("runway=" + [int][bool]$Runway), ("size=" + [int][bool]$Size), ("layout=" + [int][bool]$Layout), ("hold=" + [int][bool]$Hold), ("hills=" + [int][bool]$Hills), ("swing=" + [int][bool]$Swing), ("rolls=" + [int][bool]$Rolls), "replay=$Replay", "scan=$Scan", ("assistOff=" + [int][bool]$AssistOff), ("heavy=" + [int][bool]$Heavy), ("light=" + [int][bool]$Light), ("oneSided=" + $OneSided.ToString([System.Globalization.CultureInfo]::InvariantCulture)), ("extra=" + [int][bool]$Extra), ("rough=" + [int][bool]$Rough), ("texts=" + [int][bool]$Texts), "language=$Language", "keep=$Keep", ("realMouse=" + [int][bool]$RealMouse), "front=$front", "screen=$ScreenHeight"))
 
 # what the run would otherwise change: Unity's own window settings and the recent-missions list
 $regKey = 'Software\Shockfront\NuclearOption'

@@ -223,6 +223,7 @@ internal static class PitchSwingTests
     {
         InstructorParams p = InstructorSim.Clone(basic);
         p.PitchBrake = brake;
+        if (brake <= 0f) p.Legacy154 = true;    // 1.5.1
         p.AoALimit = aoaLimit;
         p.GroundAvoidance = false;
         return p;
@@ -338,9 +339,11 @@ internal static class PitchSwingTests
         Console.WriteLine();
         Console.WriteLine("The same with the game's flight assist off, from half the dynamic pressure of corner speed to 1.2 times (flown, swinging, flapping, time to the aim):");
         int swung = 0, flown = 0;
+        InstructorParams old = InstructorSim.Clone(prm);
+        old.Legacy154 = true;                   // and turns as it did then
         for (int i = 0; i < Aircraft.Length; i++)
         {
-            Count was = Fly(Aircraft[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = MaxPitch[i], Before = true }), now = Fly(Aircraft[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = MaxPitch[i] });
+            Count was = Fly(Aircraft[i], old, old.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = MaxPitch[i], Before = true }), now = Fly(Aircraft[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = MaxPitch[i] });
             Count on = Fly(Aircraft[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low });
             foreach (Count n in new[] { was, now })
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "  {0,-24} {1,4} {2,4} {3,4}  {4:0.00} s  {5}", (n == was ? "1.5.2: " : "") + Name(Aircraft[i]), n.Flown, n.Swinging, n.Flapping, n.Settled, n.Peak > 0f ? "worst " + n.Peak.ToString("0") + " deg/s, " + n.Worst : ""));
@@ -352,7 +355,7 @@ internal static class PitchSwingTests
         expect(swung > 60, "the models show the swinging of 1.5.2 with the assist off: " + swung + " of " + flown);
         for (int i = 0; i < Unassisted.Length; i++)
         {
-            Count was = Fly(Unassisted[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = UnassistedMaxPitch[i], Before = true }), now = Fly(Unassisted[i], prm, prm.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = UnassistedMaxPitch[i] });
+            Count was = Fly(Unassisted[i], old, old.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = UnassistedMaxPitch[i], Before = true }), now = Fly(Unassisted[i], old, old.PitchBrake, new Case { Altitudes = Heights, Q = Low, Unassisted = UnassistedMaxPitch[i] });
             expect(now.Swinging <= was.Swinging && Mathf.Abs(now.Settled - was.Settled) < 0.005f, string.Format(CultureInfo.InvariantCulture, "{0}, which the game delivers like that, flies as in 1.5.2: {1:0.00} s to the aim, {2:0.00} s now; {3} and {4} of {5} swinging", Name(Unassisted[i]), was.Settled, now.Settled, was.Swinging, now.Swinging, now.Flown));
         }
 

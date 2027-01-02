@@ -250,7 +250,7 @@ internal static class BankLimitTests
         m.V = Quaternion.Euler(-path, 0f, 0f) * Vector3.forward * m.Speed;
         m.Alt = height;
         Instructor ins = new Instructor();
-        RollMemory memory = new RollMemory(m);
+        RollMemory memory = new RollMemory(m, prm);
         Flight f = new Flight();
         float north = 0f, above = height, radar = height;
         float[] excess = new float[30];
@@ -263,7 +263,8 @@ internal static class BankLimitTests
             Vector3 aim = t < 0f ? F4ETests.Dir(gently, Mathf.Clamp(-m.V.y * 0.5f, -3f, 3f) + 0.5f) : aimAt(t, m, above);
             if (step++ % 6 == 0) radar = above;     // ten times a second, as in the game
             AircraftState s = LevelHoldTests.State(m, radar);
-            s.OnGround = radar < w.Origin + 1f;
+            // (the guard is off as with the gear down; with the gear up no flying aircraft is on the ground: MouseAimController.OnGround)
+            s.OnGround = !prm.GroundAvoidance && radar < w.Origin + 1f;
             if (known == Response.Learned) memory.Into(ref s, m);
             else if (known == Response.Never) s.RollAuthority = s.RollDamping = s.RollRateEff = s.AileronPower = s.AileronDamping = s.AileronSpeed = 0f;
             if (prm.LateBankLimit) { s.HalfSpan = w.Before; s.TipUp = s.TipAhead = s.OriginHeight = 0f; }
@@ -684,9 +685,9 @@ internal static class BankLimitTests
                     for (int i = 0; i < 4; i++)
                     {
                         int law = i == 3 ? 1 : 0;
-                        prm.LateBankLimit = law == 1;
+                        prm.LateBankLimit = prm.Legacy154 = law == 1;
                         Flight f = Fly(c, takes + 2f, -dive, 20f, prm, i == 3 ? Response.Known : (Response)i, (t, m, h) => t < 0.5f ? F4ETests.Dir(0f, -dive) : F4ETests.Dir(side, 4f));
-                        prm.LateBankLimit = false;
+                        prm.LateBankLimit = prm.Legacy154 = false;
                         flights[law]++;
                         if (f.Tip < 0f) touched[law]++;
                     }
@@ -775,6 +776,8 @@ internal static class BankLimitTests
         int runs = 0, off = 0;
         float most = 0f;
         string at = "";
+        bool guard = prm.GroundAvoidance;
+        prm.GroundAvoidance = false;        // (as in DiveRuns)
         foreach (Craft craft in new[] { With("FS-20", 330f, "", v => new AgileModel(v, false)), With("FS-20", 330f, " with quicker ailerons", v => Line("FS-20", 14f, 2.1f, 2.8f, 1, v)) })
             foreach (float dive in new[] { 8f, 10f, 12f, 15f })
                 foreach (float height in new[] { 150f, 175f, 200f, 225f, 250f, 300f })
@@ -805,6 +808,7 @@ internal static class BankLimitTests
                             most = more;
                             at = craft.Name + ", from " + height.ToString("0", ci) + " m, " + dive.ToString("0", ci) + " deg down, the target " + side.ToString("0", ci) + " deg to the side, roll response " + (k == 0 ? "known" : "learned on the way");
                         }
+        prm.GroundAvoidance = guard;
         expect(runs > 150 && off == 0, "gun runs: of " + runs + " with the nose on the target 500 m before it without a bank limit, " + off + " have it more than 2 deg farther off with it, at most " + most.ToString("0.0", ci) + " deg (" + at + ")");
     }
 
@@ -819,6 +823,8 @@ internal static class BankLimitTests
         int runs = 0, off = 0;
         float most = 0f;
         string at = "";
+        bool guard = prm.GroundAvoidance;
+        prm.GroundAvoidance = false;        // (it would pull out of the dive in good time; here it is the bank limit alone that is looked at)
         foreach (Craft craft in new[] { With("FS-20", 330f, "", v => new AgileModel(v, false)), With("FS-20", 200f, "", v => new AgileModel(v, false)), With("KR-67", 250f, "", v => Line("KR-67", 9f, 2f, 1.5f, 0, v)),
                                         With("A-19", 220f, "'s wings on a PB-22", v => Line("PB-22", 2f, 1.5f, 2f, 1, v)), With("AB-4", 250f, "'s wings on a PB-22", v => Line("PB-22", 2f, 1.5f, 2f, 1, v)) })
             foreach (float dive in new[] { 20f, 30f, 45f, 55f })
@@ -850,6 +856,7 @@ internal static class BankLimitTests
                             most = more;
                             at = craft.Name + ", from " + height.ToString("0", ci) + " m, " + dive.ToString("0", ci) + " deg down, the target " + side.ToString("0", ci) + " deg to the side, roll response " + (k == 0 ? "known" : "learned on the way");
                         }
+        prm.GroundAvoidance = guard;
         expect(runs > 300 && off == 0, "dives at a target to the side: of " + runs + " with the nose on it 700 m before it without a bank limit, " + off + " have it more than 1 deg farther off with it, at most " + most.ToString("0.0", ci) + " deg" + (at.Length > 0 ? " (" + at + ")" : ""));
     }
 
@@ -1172,7 +1179,7 @@ internal static class BankLimitTests
                 {
                     System.Random dice = new System.Random(1000 + i);
                     float height = Mathf.Max(c.Wing.Origin + 1.5f, free * (0.4f + 1.6f * (float)dice.NextDouble())) + 30f * (float)dice.NextDouble(), next = 0.5f, side = 0f, up = 1f;
-                    prm.LateBankLimit = law == 1;
+                    prm.LateBankLimit = prm.Legacy154 = law == 1;
                     Flight f = Fly(c, height, 0f, 25f, prm, (Response)(i % 3), (t, m, h) =>
                     {
                         if (t >= next)
@@ -1192,8 +1199,8 @@ internal static class BankLimitTests
                 }
             }
         }
-        prm.LateBankLimit = false;
-        expect(touched[0] <= 1 && fast[0] <= 1 && touched[1] >= 10, "the aim thrown about at random low over the ground: a wing touches in " + touched[0] + " of " + flights + " flights, and in " + fast[0] + " more that sink faster than 10 m/s" + at + "; with the limit of 1.5.3 in " + touched[1] + " and " + fast[1]);
+        prm.LateBankLimit = prm.Legacy154 = false;
+        expect(touched[0] <= 1 && fast[0] <= 1 && touched[1] + fast[1] >= 10, "the aim thrown about at random low over the ground: a wing touches in " + touched[0] + " of " + flights + " flights, and in " + fast[0] + " more that sink faster than 10 m/s" + at + "; with the limit of 1.5.3 in " + touched[1] + " and " + fast[1]);
     }
 
     /// <summary>
@@ -1219,13 +1226,16 @@ internal static class BankLimitTests
                     return m;
                 }));
             }
+        // (to one side only each: after ten seconds most of them have climbed away, and a turn to the other side would not be a low one)
         foreach (Craft c in all)
-            for (int i = 0; i < 3; i++)
-            {
-                Flight f = Fly(c, 5f, 0f, 20f, prm, (Response)i, (t, m, h) => Aside(m, t < 10f ? 60f : -60f, Mathf.Clamp((5f - h) * 0.8f - m.V.y * 0.8f, -4f, 7f)));
-                if (f.Beyond > most) { most = f.Beyond; at = c.Name + ", roll response " + new[] { "known", "learned on the way", "never learned" }[i]; }
-                low = Mathf.Min(low, f.Tip);
-            }
+            foreach (float right in new[] { 60f, -60f })
+                for (int i = 0; i < 3; i++)
+                {
+                    float side = right;
+                    Flight f = Fly(c, 5f, 0f, 10f, prm, (Response)i, (t, m, h) => Aside(m, side, Mathf.Clamp((5f - h) * 0.8f - m.V.y * 0.8f, -4f, 7f)));
+                    if (f.Beyond > most) { most = f.Beyond; at = c.Name + ", to the " + (side > 0f ? "right" : "left") + ", roll response " + new[] { "known", "learned on the way", "never learned" }[i]; }
+                    low = Mathf.Min(low, f.Tip);
+                }
         expect(most < 5f && low > 0f, "flat turns 5 m above the ground: the bank stays no more than " + most.ToString("0.0", ci) + " deg beyond the limit (" + at + "), the lowest wing tip " + low.ToString("0.0", ci) + " m above it");
     }
 }

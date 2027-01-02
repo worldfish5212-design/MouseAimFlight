@@ -86,8 +86,8 @@ namespace MouseAimFlight
         public static ConfigEntry<AoAProtectionMode> AoAProtection;
         public static ConfigEntry<float> AoALimit, AoAHoldGain;
         public static ConfigEntry<bool> GroundAvoidance;
+        public static ConfigEntry<KeyboardShortcut> GroundAvoidanceKey;
         public static ConfigEntry<float> GroundClearance, GroundPullG, GroundReactionTime, GroundMargin, GroundPullUpDeg;
-        public static ConfigEntry<float> GroundAimYieldDistance;
         public static ConfigEntry<bool> GLocProtection;
         // 8. Helicopter
         public static ConfigEntry<float> HeloMaxPitchDown, HeloMaxPitchUp, HeloMaxBank, HeloTurnRate, HeloHeadingGain, HeloAttitudeGain, HeloCoordinatedSpeed;
@@ -210,7 +210,7 @@ namespace MouseAimFlight
                 "游戏 HUD 显示时也画机头十字。默认不画：游戏 HUD 的中心（水线符号）已经标出机头方向。第三人称 HUD 为 Fixed 布局时水线符号隐藏，机头十字总会画出。选中机炮时例外（本项打开时也一样）：游戏的机炮准星已经标出机头，机头十字不画，免得把它挡住。",
                 "Draws the nose cross also while the game's HUD is shown. Off by default: the middle of the game's HUD (the waterline symbol) marks the nose already. With the Fixed layout of the third-person HUD that symbol is hidden, and the cross is always drawn. The exception, with this on or off, is a selected gun: the game's gun reticle marks the nose then, and the cross would cover it."));
             ShowStatus = c.Bind(H, "ShowStatus", false, Lang.T(
-                "在屏幕角落显示状态文字（英文）：飞控模式 / 视角 / 自由视角 / 固定视角 / 手动接管 / 防撞地 / 过载和迎角限制。默认关闭；关闭时不影响任何功能，只是不显示这些文字。",
+                "在屏幕角落显示状态文字（英文）：飞控模式 / 视角 / 自由视角 / 固定视角 / 手动接管 / 近地保护 / 过载和迎角限制。默认关闭；关闭时不影响任何功能，只是不显示这些文字。",
                 "Shows status text in a corner of the screen: flight control mode / view / free look / view lock / manual override / ground avoidance / g and angle-of-attack limits. Off by default; that only hides the text and changes nothing else."));
             StatusCorner = c.Bind(H, "StatusCorner", ScreenCorner.BottomLeft, Lang.T(
                 "状态文字所在的屏幕角落。",
@@ -304,8 +304,8 @@ namespace MouseAimFlight
                 "有电传的飞机高速时（同上）俯仰杆量的平滑时间（秒），滤掉高频抖动。0 = 不平滑。",
                 "Aircraft with fly-by-wire at high speed (as for PitchLeadFbw): smoothing time of the pitch stick in seconds, against fast jitter. 0 = no smoothing."));
             WingtipClearance = F(c, I, "WingtipClearance", 1.5f, 0f, 10f, Lang.T(
-                "贴地时下侧翼尖至少保留的离地高度（米）：按翼尖的实际位置和当前高度算出最大坡度，离地越高允许越大。机翼改平需要时间，坡度太大时飞机又会往下沉，所以下沉时限制得更早，滚转慢的大飞机尤其如此。0 = 不限制。",
-                "Height in metres that the lower wing tip keeps above the ground: the steepest bank follows from where the wing tips are and from the current height. The higher, the more bank is allowed. It takes time to level the wings, and in too steep a bank the aircraft sinks, so on the way down the limit comes earlier, above all for large aircraft that roll slowly. 0 = no limit."));
+                "贴地时下侧翼尖至少保留的离地高度（米）：按翼尖的实际位置和当前高度算出最大坡度，离地越高允许越大。机翼改平需要时间，坡度太大时飞机又会往下沉，所以下沉时限制得更早，滚转慢的大飞机尤其如此。用 GroundAvoidanceKey 关掉近地保护后，收着起落架时不限制。0 = 一直不限制。",
+                "Height in metres that the lower wing tip keeps above the ground: the steepest bank follows from where the wing tips are and from the current height. The higher, the more bank is allowed. It takes time to level the wings, and in too steep a bank the aircraft sinks, so on the way down the limit comes earlier, above all for large aircraft that roll slowly. There is no limit while ground avoidance is switched off (GroundAvoidanceKey) and the landing gear is up. 0 = never a limit."));
             SlowRollBankLimit = c.Bind(I, "SlowRollBankLimit", true, Lang.T(
                 "滚转慢的飞机（满杆不到约 85°/s）在瞄准点接近地平线时，坡度不超过 90°（不为了压低机头而滚过头倒飞拉杆，改由重力压低机头），避免回滚太慢而大量掉高度。瞄准点在地平线以下很多时照常可以滚转倒飞俯冲。",
                 "Aircraft that roll slowly (less than about 85°/s at full stick) do not bank past 90° while the aim is near the horizon: they let gravity lower the nose instead of rolling over and pulling, because rolling back takes them too long and costs a lot of altitude. With the aim far below the horizon they still roll over into a dive."));
@@ -365,11 +365,14 @@ namespace MouseAimFlight
                 "迎角保护的力度（1/秒）：迎角每低于上限 1°，允许的俯仰角速度比飞行轨迹自身的转弯角速度多这么多度/秒；到达上限时机头只随轨迹转，迎角保持不变。越小越早、越柔和地收杆；过大会在上限附近上下点头。",
                 "How firmly the angle of attack is held (1/s): for every degree below the limit, the nose may pitch this many degrees per second faster than the flight path itself turns; at the limit the nose only turns with the path, and the angle stays where it is. Smaller = the pull is eased off earlier and more gently; too large and the nose bobs around the limit."));
             GroundAvoidance = c.Bind(P, "GroundAvoidance", true, Lang.T(
-                "防撞地：按雷达高度和速度算出仍能安全改出的最陡俯冲角，把瞄准方向抬到它之上，防止转弯掉高度等非本意的下沉撞地。瞄准点本身落在附近地面上时（攻击地面目标、开无人机撞目标）不干预，见 GroundAimYieldDistance。放下起落架时自动停用（方便降落）。",
-                "Ground avoidance: radar altitude and speed give the steepest dive that can still be pulled out of, and the aim direction is raised above it, so that you do not sink into the ground without meaning to (losing altitude in a turn, for example). It does nothing when the aim itself is on the ground nearby (attacking a ground target, flying a drone into one), see GroundAimYieldDistance. Off while the landing gear is down, for landing."));
+                "近地保护（防撞地）：按雷达高度和速度算出仍能安全改出的最陡俯冲角，把瞄准方向抬到它之上，所以圈一直放在地面或海面上，飞机也不会撞上去，而是稳稳停在 GroundClearance 的高度。它只看正下方，不看前方的山。开着时对地俯冲也会被提前拉起：要俯冲攻击、开无人机撞目标时，先用 GroundAvoidanceKey 关掉。这一项是每架新飞机开始时的状态。放下起落架时自动停用（方便降落）。",
+                "Ground avoidance: radar altitude and speed give the steepest dive that can still be pulled out of, and the aim direction is raised above it. So the aircraft does not fly into the ground or the sea even with the aim left on it, but settles at GroundClearance and stays there. It looks straight down, not at the hill ahead. While it is on, a dive at a target on the ground is pulled out of early too: switch it off with GroundAvoidanceKey to attack in a dive or to fly a drone into its target. This setting is what each new aircraft starts with. Off while the landing gear is down, for landing."));
+            GroundAvoidanceKey = c.Bind(P, "GroundAvoidanceKey", new KeyboardShortcut(KeyCode.P), Lang.T(
+                "开 / 关当前这架飞机的近地保护（换一架飞机后恢复 GroundAvoidance 的设置）。关掉后完全不干预：不拉起，收着起落架时也不再按翼尖高度限制坡度（WingtipClearance）。直升机没有近地保护。",
+                "Switches the ground avoidance of the aircraft you are flying on / off (the next one starts with what GroundAvoidance says again). Off, nothing interferes: no pull-up and, with the landing gear up, no limit on the bank for the height of the wing tips (WingtipClearance) either. Helicopters have no ground avoidance."));
             GroundClearance = F(c, P, "GroundClearance", 5f, 0f, 300f, Lang.T(
-                "防撞地保留的最低离地高度（米）。贴地飞行躲雷达弹时可以再调低。",
-                "The lowest height above the ground that ground avoidance keeps, in metres. Set it lower still if you fly low to hide from radar-guided missiles."));
+                "近地保护守住的离地高度（米），就是 HUD 上 R[ ] 里的雷达高度（另一个高度数字是海拔，会多 2 米左右）。贴地飞行躲雷达弹时可以再调低。",
+                "The lowest height above the ground that ground avoidance keeps, in metres: the radar altitude, which the HUD shows in R[ ] (the other number is the altitude above the sea and reads about 2 m more). Set it lower still if you fly low to hide from radar-guided missiles."));
             GroundPullG = F(c, P, "GroundPullG", 4f, 2f, 9f, Lang.T(
                 "估算改出弧线所用的过载（g），越小越保守。",
                 "The g assumed for the pull-out. Smaller = more cautious."));
@@ -380,11 +383,8 @@ namespace MouseAimFlight
                 "改出高度的安全系数。越大越早拉起。",
                 "Safety factor on the height needed for the pull-out. Larger = pulls up earlier."));
             GroundPullUpDeg = F(c, P, "GroundPullUpDeg", 8f, 0f, 30f, Lang.T(
-                "低于保留高度时要求的爬升角（度）。",
-                "Climb angle asked for below the height to be kept, in degrees."));
-            GroundAimYieldDistance = F(c, P, "GroundAimYieldDistance", 3000f, 0f, 20000f, Lang.T(
-                "瞄准线在这个距离（米）以内碰到地面时，认为你就是要飞向地面那一点（对地攻击、开无人机撞目标），防撞地不干预，飞机会一直飞到瞄准点（同战雷）。瞄准点在地平线上或更远时防撞地照常工作。0 = 总是干预（旧行为）。",
-                "If the aim line meets the ground within this distance (metres), the mod takes it that you want to fly to that very spot (ground attack, flying a drone into a target): ground avoidance does nothing, and the aircraft flies all the way to the aim point (as in War Thunder). With the aim on the horizon or further away ground avoidance works as usual. 0 = it always works (old behaviour)."));
+                "低于保留高度时最多用多大的爬升角回去（度）。",
+                "The steepest climb back to the height to be kept from below it, in degrees."));
             GLocProtection = c.Bind(P, "GLocProtection", true, Lang.T(
                 "防黑视：按游戏的血压模型，血压开始下降时限制指引员的拉杆过载，避免飞行员昏迷失控（过载由指引员决定，所以由它来避免黑视）。手动按键/摇杆拉杆不受限制。",
                 "G-LOC protection: when the pilot's blood pressure starts to drop (by the game's own model), the instructor pulls less g, so that the pilot does not pass out (the instructor decides how hard to pull, so it has to avoid the blackout). When you pull with the keyboard or joystick yourself, the g is not limited."));
@@ -515,7 +515,6 @@ namespace MouseAimFlight
             p.GroundReactionTime = GroundReactionTime.Value;
             p.GroundMargin = GroundMargin.Value;
             p.GroundPullUpDeg = GroundPullUpDeg.Value;
-            p.GroundAimYieldDistance = GroundAimYieldDistance.Value;
         }
 
         /// <summary>Copies the helicopter instructor tuning into <paramref name="p"/>.</summary>

@@ -4,6 +4,7 @@
 //   flight control  (ToggleKey, I)       mouse-aim instructor  <->  stock flight controls
 //   view            (ThirdPersonKey, F5) War Thunder style third-person view on/off; the game's own Switch View
 //                                        (L) and its stock views are left alone
+// and one for the instructor: the ground avoidance of this aircraft (GroundAvoidanceKey, P)
 //
 //   Update        mouse -> desired direction (AimDir), free look, view lock, recentre, keys, recorder
 //   FixedStep     (PilotPlayerState patch) runs the Instructor, mixes in keyboard / joystick per axis, records
@@ -94,6 +95,8 @@ namespace MouseAimFlight
         private InstructorOutput lastOut;
         private float lastInstructorTime = -10f;
         private bool manualPitch, manualRoll, manualYaw;
+        private bool guardOn = true;            // the ground avoidance of this aircraft, see ToggleGuard
+        private bool guardSetting = true;       // the setting it has started from
         private bool handPitch, handTurn;       // the player had the axis since the last look (see HoldFlight)
         private string toast;
         private float toastUntil;
@@ -206,7 +209,10 @@ namespace MouseAimFlight
                 unassisted = true;
                 filterRan = false;
                 wingTips.Reset();
+                guardOn = guardSetting = Settings.GroundAvoidance.Value;
             }
+            if (guardSetting != Settings.GroundAvoidance.Value) guardOn = guardSetting = Settings.GroundAvoidance.Value;    // changed in flight (F1)
+            if (!typing && Pressed(Settings.GroundAvoidanceKey.Value)) ToggleGuard(ac);
             wingTips.Update(ac, Log);
             UpdateAileronSpeed(ac);
             if (!aimInit) InitAim(ac);
@@ -284,6 +290,22 @@ namespace MouseAimFlight
             return InstructorOn && ac != null && InstructorAllowed(ac);
         }
 
+        /// <summary>
+        /// The player says himself whether the aircraft is to be kept from flying into the ground: no height and no angle tells a dive at a
+        /// target, or a drone on its way into one, from an aim left a little low. It counts for this aircraft only. Many are lost in an attack, with
+        /// the protection off, and the next one would be without it too.
+        /// </summary>
+        private void ToggleGuard(Aircraft ac)
+        {
+            if (ac.GetControlsFilter() is HeloControlsFilter) Report("Ground avoidance: <b>not for helicopters</b>");
+            else if (!MouseAimActive(ac)) Report("Ground avoidance: <b>with mouse aim only</b> (" + Settings.ToggleKey.Value + ")");
+            else
+            {
+                guardOn = !guardOn;
+                Report("Ground avoidance: <b>" + (guardOn ? "On" : "Off") + "</b>");
+            }
+        }
+
         private static bool HeadTracking()
         {
             return PlayerSettings.useTrackIR && (int)PlayerSettings.headTrackerType != 0;
@@ -341,8 +363,7 @@ namespace MouseAimFlight
                 string trouble = stay ? Trouble(ac) : null;
                 if (trouble != null)
                 {
-                    // Given back in the middle of a pull-up, it goes on. The aim follows the nose up and may still be on the ground,
-                    // which the instructor would take for a target.
+                    // Given back in the middle of a pull-up, it goes on. The aim follows the nose up and may still be on the ground.
                     if (climbOver > Elevation(AimDir)) AimHold(climbOver);
                     ReportTrouble(trouble);
                     stay = false;
@@ -580,9 +601,15 @@ namespace MouseAimFlight
             return new Vector2(Mathf.Clamp(Vector3.Dot(hit.point - at, way), from, to), hit.point.y);
         }
 
+        /// <summary>
+        /// With the landing gear down, the test of the stock code. That counts from the aircraft's origin, though, and the radar altitude
+        /// from its wheels, so it says "on the ground" up to 3.3 m above it with a fighter and up to 5.6 m with a C-75. An aeroplane in
+        /// fast flight with its gear up is not: there, of all places, the instructor left the ground guard and the turns out.
+        /// </summary>
         private static bool OnGround(Aircraft ac)
         {
-            return ac.radarAlt < ac.definition.spawnOffset.y + 1f;  // same test the stock code uses
+            if (!ac.gearDeployed && ac.speed > 30f && !(ac.GetControlsFilter() is HeloControlsFilter)) return false;
+            return ac.radarAlt < ac.definition.spawnOffset.y + 1f;
         }
 
         // ------------------------------------------------------------------ third-person view on / off
@@ -1143,9 +1170,11 @@ namespace MouseAimFlight
             else if (run)
             {
                 Settings.CopyTo(prm);
+                prm.GroundAvoidance = guardOn || hudEditor.Open;        // (nobody watches the height while the HUD is arranged)
+                // The bank limit for the wing tips goes with it, but for take-off and landing.
+                if (!prm.GroundAvoidance && !st.GearDown) prm.WingtipClearance = 0f;
                 if (hudEditor.Open)
                 {
-                    prm.GroundAimYieldDistance = 0f;        // this aim is nobody's target
                     // The hold levels off with a push, to an aim as far below the nose as LevelHold.PushReach. With settings that
                     // make the instructor push less, or roll over and pull instead, a transport opened in a climb went on climbing.
                     prm.MaxPush = Mathf.Max(prm.MaxPush, 0.4f);
@@ -1404,7 +1433,8 @@ namespace MouseAimFlight
             int d = Mathf.Clamp(Mathf.RoundToInt(0.05f / dt), 1, aileronHist.Length - 2);
             float pdot = (rollRateHist[0] - rollRateHist[2]) / (2f * dt);    // centred on step k-1
             if (learn) rollLearner.Add(aileronHist[d], rollRateHist[1], pdot, st.QRatio, dt);
-            ailerons.Add(rollRateHist[1], pdot, st.QRatio, dt, learn);
+            Vector3 air = Quaternion.Inverse(st.Rotation) * st.Velocity;
+            ailerons.Add(rollRateHist[1], pdot, st.QRatio, Mathf.Atan2(-air.y, air.z) * Mathf.Rad2Deg, dt, learn);
         }
 
         private static float Mix(float auto, float manual, float deadzone, out bool overridden)
@@ -1515,7 +1545,7 @@ namespace MouseAimFlight
             r[c++] = lastBloodPressure;
             r[c++] = st.GLimit;
             r[c++] = ran ? o.PullLimit : float.NaN;
-            r[c++] = ran && o.GroundYield ? 1f : 0f;
+            r[c++] = ran && !lastWasHelo && prm.GroundAvoidance ? 1f : 0f;
             r[c++] = lastWasHelo ? 1f : 0f;
             r[c++] = vb.sqrMagnitude > 25f ? Mathf.Atan2(vb.x, Mathf.Max(vb.z, 1f)) * Mathf.Rad2Deg : 0f;  // sideslip, + = moving right of the nose
             r[c++] = vel.x * vel.x + vel.z * vel.z > 25f ? Mathf.Repeat(Mathf.Atan2(vel.x, vel.z) * Mathf.Rad2Deg, 360f) : float.NaN;  // flight path bearing
@@ -1872,7 +1902,7 @@ namespace MouseAimFlight
                     if (manualPitch || manualRoll || manualYaw)
                         t.Append("\nMANUAL ").Append(manualPitch ? "P" : "").Append(manualRoll ? "R" : "").Append(manualYaw ? "Y" : "");
                     if (lastOut.GroundUrgency > 0.01f) t.Append("\nPULL UP");
-                    else if (lastOut.GroundYield && Current.radarAlt < 300f) t.Append("\nAIM ON GROUND - NO AUTO PULL-UP");
+                    else if (!guardOn && !lastWasHelo) t.Append("\nGROUND AVOIDANCE OFF  [").Append(Settings.GroundAvoidanceKey.Value).Append(']');
                     if (lastOut.PullLimit < 0.95f) t.Append("\nG LIMIT (BLACKOUT)");
                     if (!lastWasHelo && lastOut.PitchCap < 0.95f) t.Append("\nAOA LIMIT");
                 }
@@ -1911,7 +1941,7 @@ namespace MouseAimFlight
                     "pilot g {16,4:0.0}   blood {17:0.00}   gLimit {18:0.0}   pullCap {19:0.00}   {20}rec {21}",
                     o.OffAngle, o.RollError, o.RollRateCmd, o.PushMode ? "Y" : "N", o.AimRate,
                     o.Pitch, o.Roll, o.Yaw, o.PitchGainScale, o.RollGainScale,
-                    o.AoA, o.GroundUrgency, o.GroundYield ? " (aim on ground)" : "", Current.radarAlt,
+                    o.AoA, o.GroundUrgency, guardOn ? "" : " (off)", Current.radarAlt,
                     rollLearner.Valid ? rollLearner.A.ToString("0.0", CultureInfo.InvariantCulture) + "/" + rollLearner.B.ToString("0.0", CultureInfo.InvariantCulture) : "-",
                     wingTips.HalfSpan, lastPilotG, lastBloodPressure, lastGLimit, o.PullLimit, lastWasHelo ? "HELO   " : "", recorder.Count);
             }

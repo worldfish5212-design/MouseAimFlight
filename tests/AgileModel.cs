@@ -35,6 +35,8 @@ internal sealed class AgileModel : CalibratedModel
     private float aileronAt;
     public Airframe Parts;                  // instead of everything the air does in this model
     public float Nb = 3f, Nr = 0.8f, Ndr = 2f, Lb = -4f, SideSlope = 3f; // at 15 kPa; side force m/s^2 per rad per kPa
+    public float RollLeft = 1f;             // share of RollA and RollB that is left from 20 deg of angle of attack on, where the wing has stalled (all of it up to 10 deg)
+    public float Lr, Np, Ldr;               // at 15 kPa: what yawing does to the roll, rolling to the yaw (1/s), and the rudder to the roll (rad/s^2)
     public float Span;                      // half of it (tests/BankLimitTests.cs has the wing tips of all aircraft)
     public bool DirectControls;             // no fly-by-wire filter at all (an aircraft whose controls another mod owns)
     public bool DirectRollYaw;              // ... or only roll and yaw go straight to the surfaces (as recorded on a KR-67 with its own flight-control mod)
@@ -243,8 +245,9 @@ internal sealed class AgileModel : CalibratedModel
         {
             Qr += (tail - PitchDamp * kq * Qr + PitchStiffness * Table(Alpha, MaX, MaY) * kq) * dt;
             if (AileronsStall) ailD = Mathf.Sign(ailD) * Table(Mathf.Abs(ailD), StallX, StallY);
-            P += (RollA * qr * ailD - RollB * Mathf.Sqrt(qr) * P + Lb * ky * betaRad) * dt;
-            R += (Nb * ky * betaRad - Nr * Mathf.Sqrt(ky) * R + Ndr * ky * rudD) * dt;
+            float p = P, r = R, left = Mathf.Lerp(1f, RollLeft, (Mathf.Abs(Alpha) - 10f) / 10f);
+            P += (left * (RollA * qr * ailD - RollB * Mathf.Sqrt(qr) * p) + Lb * ky * betaRad + Lr * Mathf.Sqrt(ky) * r + Ldr * ky * rudD) * dt;
+            R += (Nb * ky * betaRad - Nr * Mathf.Sqrt(ky) * r + Np * Mathf.Sqrt(ky) * p + Ndr * ky * rudD) * dt;
         }
 
         P += OneSided * pull * dt;
@@ -283,12 +286,17 @@ internal sealed class RollMemory
     private int steps;
 
     /// <param name="power">what it learns of the ailerons' power is wrong by this factor, and damping of the damping</param>
-    public RollMemory(AgileModel m, float power = 1f, float damping = 1f)
+    /// <param name="prm">the law it is for: with the older ones the mod learned in another way, too</param>
+    public RollMemory(AgileModel m, InstructorParams prm, float power = 1f, float damping = 1f)
     {
+        if (prm.Legacy154) ailerons.AsIn154();
         ailerons.Speed = m.Parts != null ? m.Parts.AileronSpeed : m.AileronSpeed;
         ailerons.WrongA = power;
         ailerons.WrongB = damping;
     }
+
+    /// <summary>Of the ailerons, as far as it knows (0: not yet).</summary>
+    public float Power { get { return ailerons.Valid ? ailerons.A : 0f; } }
 
     public void Into(ref AircraftState s, AgileModel m)
     {
@@ -315,6 +323,6 @@ internal sealed class RollMemory
         bool learn = m.G <= 3.5f;
         float accel = (rate[0] - rate[2]) / (2f * CalibratedModel.Dt);
         if (learn) commands.Add(command[3], rate[1], accel, m.QRatio, CalibratedModel.Dt);
-        ailerons.Add(rate[1], accel, m.QRatio, CalibratedModel.Dt, learn);
+        ailerons.Add(rate[1], accel, m.QRatio, m.Alpha, CalibratedModel.Dt, learn);
     }
 }
